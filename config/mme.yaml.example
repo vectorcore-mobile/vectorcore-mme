@@ -242,6 +242,11 @@ s11:
   bind_address: "127.0.0.1"      # MME S11 local bind IP
   bind_port: 2123
   recovery_restart_counter: 0    # GTPv2 Recovery IE value used in Echo Response
+  # Request retransmission (TS 29.274 §7.6): an unanswered CSR/MBR/DSR/RABR/
+  # Delete Bearer Command is resent with the same sequence number every
+  # t3_response, n3_requests times. 0 disables retransmission.
+  t3_response: 1s
+  n3_requests: 3
   # qos:
   #   dscp: 24 # CS3
 

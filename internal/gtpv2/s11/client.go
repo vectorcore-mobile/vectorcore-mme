@@ -43,7 +43,7 @@ type DeleteBearerFailureHandler interface {
 
 // deleteBearerCommandTTL bounds how long an unanswered Delete Bearer Command
 // is remembered. Its answer is a triggered Delete Bearer Request or a Delete
-// Bearer Failure Indication; the client does not retransmit.
+// Bearer Failure Indication.
 var deleteBearerCommandTTL = 30 * time.Second
 
 // PeerTEIDResolver is optionally implemented by the ResultHandler. It maps
@@ -183,6 +183,9 @@ func (c *Client) SendCSR(mmeUEID uint32, req *gtpv2.CreateSessionRequest) error 
 		metrics.S11MessagesTotal.WithLabelValues("csr", "send_error").Inc()
 		return err
 	}
+	c.retransmitUntilAnswered(&c.pendingCSR, seq, buf, req.SGWAddress, "csr", func(p pending) {
+		c.handler.HandleCSRResult(p.mmeUEID, nil, gtpv2.ErrRequestTimeout)
+	})
 	c.log.Debug("s11: CSR sent", zap.Uint32("mme_ue_id", mmeUEID), zap.Uint32("seq", seq))
 	metrics.S11MessagesTotal.WithLabelValues("csr", "sent").Inc()
 	return nil
@@ -210,6 +213,9 @@ func (c *Client) SendMBR(mmeUEID uint32, req *gtpv2.ModifyBearerRequest) error {
 		metrics.S11MessagesTotal.WithLabelValues("mbr", "send_error").Inc()
 		return err
 	}
+	// No result on timeout: the procedures waiting for a Modify Bearer
+	// Response run their own timers.
+	c.retransmitUntilAnswered(&c.pendingMBR, seq, buf, req.SGWAddress, "mbr", nil)
 	c.log.Debug("s11: MBR sent", zap.Uint32("mme_ue_id", mmeUEID), zap.Uint32("seq", seq))
 	metrics.S11MessagesTotal.WithLabelValues("mbr", "sent").Inc()
 	return nil
@@ -225,6 +231,9 @@ func (c *Client) SendDSR(mmeUEID uint32, req *gtpv2.DeleteSessionRequest) error 
 		metrics.S11MessagesTotal.WithLabelValues("dsr", "send_error").Inc()
 		return err
 	}
+	c.retransmitUntilAnswered(&c.pendingDSR, seq, buf, req.SGWAddress, "dsr", func(p pending) {
+		c.handler.HandleDSRResult(p.mmeUEID, p.linkedEBI, gtpv2.ErrRequestTimeout)
+	})
 	c.log.Info("s11: DSR sent", zap.Uint32("mme_ue_id", mmeUEID), zap.Uint32("seq", seq))
 	metrics.S11MessagesTotal.WithLabelValues("dsr", "sent").Inc()
 	return nil
@@ -252,6 +261,8 @@ func (c *Client) SendRABR(mmeUEID uint32, req *gtpv2.ReleaseAccessBearersRequest
 		metrics.S11MessagesTotal.WithLabelValues("rabr", "send_error").Inc()
 		return 0, err
 	}
+	// No result on timeout: the S1 release runs its own RABR timer.
+	c.retransmitUntilAnswered(&c.pendingRAB, seq, buf, req.SGWAddress, "rabr", nil)
 	c.log.Info("s11: RABR sent",
 		zap.Uint32("mme_ue_id", mmeUEID),
 		zap.String("event", "rabr_sent"),
@@ -286,6 +297,10 @@ func (c *Client) SendDeleteBearerCommand(cmd *gtpv2.DeleteBearerCommand) (uint32
 		metrics.S11MessagesTotal.WithLabelValues("delete_bearer_cmd", "send_error").Inc()
 		return 0, err
 	}
+	// The command stays remembered for deleteBearerCommandTTL after the
+	// last retransmission: its answer is a triggered request that may take
+	// the whole P-GW/PCRF round trip.
+	c.retransmitCommand(seq, buf, cmd.SGWAddress)
 	time.AfterFunc(deleteBearerCommandTTL, func() {
 		if v, ok := c.pendingDBC.LoadAndDelete(seq); ok {
 			p := v.(pending)
@@ -380,6 +395,108 @@ func (c *Client) sendResponse(buf []byte, remote string) error {
 	}
 	_, err = c.conn.WriteToUDP(buf, sgwAddr)
 	return err
+}
+
+// t3 and n3 are the GTPv2 request retransmission timer and count (TS
+// 29.274 §7.6).
+func (c *Client) t3() time.Duration {
+	if c.cfg.T3Response > 0 {
+		return c.cfg.T3Response
+	}
+	return time.Second
+}
+
+func (c *Client) n3() int {
+	if c.cfg.N3Requests > 0 {
+		return c.cfg.N3Requests
+	}
+	return 0
+}
+
+// retransmitUntilAnswered resends an outstanding request, unchanged and with
+// its sequence number, each time T3 expires without a response, up to N3
+// times (TS 29.274 §7.6): over UDP one lost datagram would otherwise fail the
+// procedure. When the last T3 expires the request is dropped from the
+// pending map and, if given, onTimeout reports the failure. A response
+// removes the request from the map, which stops the retransmissions. With N3
+// set to 0 nothing is armed.
+func (c *Client) retransmitUntilAnswered(m *sync.Map, seq uint32, buf []byte, remote, kind string, onTimeout func(pending)) {
+	n3 := c.n3()
+	if n3 == 0 {
+		return
+	}
+	t3 := c.t3()
+	attempt := 0
+	var expire func()
+	expire = func() {
+		if _, ok := m.Load(seq); !ok {
+			return // answered
+		}
+		if attempt >= n3 {
+			v, ok := m.LoadAndDelete(seq)
+			if !ok {
+				return // answered just now
+			}
+			p := v.(pending)
+			c.log.Warn("s11: no response after retransmissions",
+				zap.String("message", kind),
+				zap.Uint32("mme_ue_id", p.mmeUEID),
+				zap.Uint32("seq", seq),
+				zap.String("peer", remote),
+				zap.Int("retransmissions", n3))
+			metrics.S11MessagesTotal.WithLabelValues(kind, "timeout").Inc()
+			if onTimeout != nil && c.handler != nil {
+				onTimeout(p)
+			}
+			return
+		}
+		attempt++
+		if err := c.send(buf, remote); err != nil {
+			c.log.Warn("s11: retransmission send failed",
+				zap.String("message", kind), zap.Uint32("seq", seq), zap.Error(err))
+		} else {
+			c.log.Info("s11: request retransmitted (T3 expired)",
+				zap.String("message", kind),
+				zap.Uint32("seq", seq),
+				zap.String("peer", remote),
+				zap.Int("retransmission", attempt))
+			metrics.S11MessagesTotal.WithLabelValues(kind, "retransmitted").Inc()
+		}
+		time.AfterFunc(t3, expire)
+	}
+	time.AfterFunc(t3, expire)
+}
+
+// retransmitCommand is retransmitUntilAnswered for a Delete Bearer Command:
+// after the last retransmission the command is left for its TTL instead of
+// being dropped.
+func (c *Client) retransmitCommand(seq uint32, buf []byte, remote string) {
+	n3 := c.n3()
+	if n3 == 0 {
+		return
+	}
+	t3 := c.t3()
+	attempt := 0
+	var expire func()
+	expire = func() {
+		if _, ok := c.pendingDBC.Load(seq); !ok || attempt >= n3 {
+			return
+		}
+		attempt++
+		if err := c.send(buf, remote); err != nil {
+			c.log.Warn("s11: retransmission send failed",
+				zap.String("message", "delete_bearer_cmd"), zap.Uint32("seq", seq), zap.Error(err))
+		} else {
+			c.log.Info("s11: request retransmitted (T3 expired)",
+				zap.String("message", "delete_bearer_cmd"),
+				zap.Uint32("seq", seq),
+				zap.String("peer", remote),
+				zap.Int("retransmission", attempt))
+			metrics.S11MessagesTotal.WithLabelValues("delete_bearer_cmd", "retransmitted").Inc()
+		}
+		time.AfterFunc(t3, expire)
+	}
+	time.AfterFunc(t3, expire)
 }
 
 func (c *Client) nextSeq() uint32 {

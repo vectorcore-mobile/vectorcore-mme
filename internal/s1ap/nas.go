@@ -3,6 +3,7 @@ package s1ap
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"sort"
@@ -683,6 +684,15 @@ func (s *Server) HandleCSRResult(mmeUEID uint32, resp *gtpv2.CreateSessionRespon
 		return
 	}
 
+	if err != nil && errors.Is(err, gtpv2.ErrRequestTimeout) {
+		ue.Lock()
+		step := ue.AttachStep
+		ue.Unlock()
+		if step != uecontext.AttachStepWaitingCSRsp {
+			log.Info("s1ap: Create Session Request timed out after the attach moved on; ignored", zap.Uint8("attach_step", step))
+			return
+		}
+	}
 	if err != nil {
 		log.Warn("s1ap: CSRsp error, rejecting attach", zap.Error(err))
 		ue.Lock()

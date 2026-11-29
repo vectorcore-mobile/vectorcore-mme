@@ -150,6 +150,11 @@ type S11Config struct {
 	BindPort               int       `yaml:"bind_port"`                // default 2123
 	RecoveryRestartCounter uint8     `yaml:"recovery_restart_counter"` // GTPv2 Restart Counter; persistent mode: first start only
 	QoS                    QoSConfig `yaml:"qos"`
+	// T3Response is the wait for a response before a request is resent
+	// with the same sequence number; N3Requests is how many times it is
+	// resent (TS 29.274 §7.6). n3_requests: 0 disables retransmission.
+	T3Response time.Duration `yaml:"t3_response"`
+	N3Requests int           `yaml:"n3_requests"`
 }
 
 type PagingConfig struct {
@@ -508,6 +513,8 @@ func Load(path string) (*Config, error) {
 		S11: S11Config{
 			BindAddress: "0.0.0.0",
 			BindPort:    2123,
+			T3Response:  time.Second,
+			N3Requests:  3,
 		},
 		Paging: PagingConfig{
 			DDNEnabled:         true,
@@ -578,6 +585,12 @@ func Load(path string) (*Config, error) {
 	}
 	if err := validateRoaming(cfg.Roaming); err != nil {
 		return nil, err
+	}
+	if cfg.S11.T3Response <= 0 || cfg.S11.T3Response > time.Minute {
+		return nil, fmt.Errorf("config: s11.t3_response must be between 1ms and 1m")
+	}
+	if cfg.S11.N3Requests < 0 || cfg.S11.N3Requests > 10 {
+		return nil, fmt.Errorf("config: s11.n3_requests must be between 0 and 10")
 	}
 	for name, qos := range map[string]QoSConfig{
 		"s1ap.qos":     cfg.S1AP.QoS,

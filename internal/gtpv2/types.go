@@ -106,6 +106,9 @@ var (
 	ErrMandatoryIEMissing   = errors.New("gtpv2: mandatory IE missing")
 	ErrMandatoryIEIncorrect = errors.New("gtpv2: mandatory IE incorrect")
 	ErrConditionalIEMissing = errors.New("gtpv2: conditional IE missing")
+	// ErrRequestTimeout: no response to a request after T3 expired N3+1
+	// times (TS 29.274 §7.6).
+	ErrRequestTimeout = errors.New("gtpv2: no response after retransmissions")
 )
 
 func IsAcceptedCause(cause uint8) bool {
