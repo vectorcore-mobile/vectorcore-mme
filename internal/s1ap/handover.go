@@ -10,7 +10,6 @@ import (
 
 	"github.com/vectorcore/mme/internal/asn1/aper"
 	"github.com/vectorcore/mme/internal/gateway"
-	"github.com/vectorcore/mme/internal/gtpv2"
 	"github.com/vectorcore/mme/internal/metrics"
 	"github.com/vectorcore/mme/internal/models"
 	"github.com/vectorcore/mme/internal/nas/emm"
@@ -588,13 +587,6 @@ func (s *Server) handleHandoverNotify(remoteAddr string, p *pdu.PDU, ieList []pd
 	ue.Lock()
 	hoState := ue.HOState
 	tgtAddr := ue.HOTargetENBAddr
-	srcAddr := ue.HOSrcENBAddr
-	srcENBUEID := ue.HOSrcENBS1APID
-	sgwcTEID := ue.SGWC_TEID
-	sgwAddr := ue.SGWAddress
-	defaultEBI := ue.DefaultEBI
-	newTEID := ue.HOTargetENBU_TEID
-	newIP := append(net.IP(nil), ue.HOTargetENBU_IP...)
 	ue.Unlock()
 
 	if hoState != uecontext.HOStateExecuting {
@@ -606,64 +598,143 @@ func (s *Server) handleHandoverNotify(remoteAddr string, p *pdu.PDU, ieList []pd
 		return
 	}
 
+	// The UE is on the target eNB: commit the S1 binding now (TS 23.401
+	// §5.5.1.2.2 step 15) and switch every admitted bearer's downlink on S11.
 	ue.Lock()
+	if ue.HOState != uecontext.HOStateExecuting || ue.HOTargetENBAddr != remoteAddr {
+		ue.Unlock()
+		log.Warn("s1ap: HandoverNotify: handover state changed concurrently")
+		return
+	}
 	ue.StopTimer("T_HO_EXEC")
+	srcAddr := ue.HOSrcENBAddr
+	srcENBUEID := ue.HOSrcENBS1APID
+	switched := handoverNotifyBearersLocked(ue)
+	notAdmitted := append([]uint8(nil), ue.HONotAdmittedEBIs...)
+	mbrReqs, unresolved := groupBearersBySessionLocked(ue, switched)
+
+	ue.ENBS1APID = tgtENBUEID
+	ue.ENBGlobalID = tgtAddr
+	applyPathSwitchBearersLocked(ue, switched)
+	markHONotAdmittedBearersLocked(ue, notAdmitted)
+	ue.HOState = uecontext.HOStateNone
+	ue.HOSrcENBAddr = ""
+	ue.HOSrcENBS1APID = 0
+	ue.HOTargetENBAddr = ""
+	ue.HOTargetENBUEID = 0
+	ue.HOTargetENBU_TEID = 0
+	ue.HOTargetENBU_IP = nil
+	ue.ClearHOBearerState()
+	ue.HOSrcToTgtContainer = nil
+	ue.SetECMState(emm.ECMConnected)
+
+	// Advance NH/NCC for the next handover (TS 33.401 §7.2.8).
+	if len(ue.NH) == 32 {
+		if nextNH, nhErr := security.DeriveNH(ue.KASME, ue.NH); nhErr == nil {
+			ue.NH = nextNH
+			ue.NCC = (ue.NCC + 1) % 8
+		}
+	}
 	ue.Unlock()
 
-	log.Info("s1ap: HandoverNotify: sending Modify Bearer Request",
-		zap.Uint32("new_teid", newTEID), zap.Stringer("new_ip", newIP))
+	switchedEBIs := make([]uint8, 0, len(switched))
+	for _, b := range switched {
+		switchedEBIs = append(switchedEBIs, b.EBI)
+	}
+	log = log.With(zap.Uint8s("switched_erab_ids", switchedEBIs), zap.Int("session_count", len(mbrReqs)))
+	if len(notAdmitted) > 0 {
+		log.Warn("s1ap: HandoverNotify: E-RABs not admitted by target remain without a radio bearer",
+			zap.Uint8s("not_admitted_erab_ids", notAdmitted))
+	}
+	if len(unresolved) > 0 {
+		log.Warn("s1ap: HandoverNotify: no S11 session for admitted E-RABs; downlink not switched",
+			zap.Uint8s("erab_ids", unresolved))
+	}
+	log.Info("s1ap: HandoverNotify: sending Modify Bearer Requests")
 
-	go func() {
-		mbr := &gtpv2.ModifyBearerRequest{
-			SGWAddress: sgwAddr,
-			SGWC_TEID:  sgwcTEID,
-			EBI:        defaultEBI,
-			ENBU_TEID:  newTEID,
-			ENBU_IP:    newIP,
-			RATType:    gtpv2.RATTypeEUTRAN,
+	// Release the source only once the S-GW has switched (or failed to switch)
+	// every session, so downlink data still reaching the source can be
+	// forwarded until then.
+	s.sendSessionMBRs(mmeUEID, "honotify", mbrReqs, hoNotifyMBRTimeout, func(results []sessionMBRResult) {
+		s.finishHandoverNotify(ue, mmeUEID, srcAddr, srcENBUEID, results, len(unresolved), log)
+	})
+}
+
+// hoNotifyMBRTimeout bounds the wait for all Modify Bearer Responses after
+// Handover Notify. The S11 client has no MBR response timeout of its own.
+var hoNotifyMBRTimeout = 5 * time.Second
+
+// finishHandoverNotify runs once every session MBR has an outcome. The UE is
+// on the target either way; failed sessions are reported and left for
+// MME-initiated bearer deactivation.
+func (s *Server) finishHandoverNotify(ue *uecontext.Context, mmeUEID uint32, srcAddr string, srcENBUEID uint32, results []sessionMBRResult, unresolved int, log *zap.Logger) {
+	failed := unresolved
+	for _, r := range results {
+		fields := []zap.Field{
+			zap.String("sgw_addr", r.SGWAddress),
+			zap.Uint32("sgw_s11_teid", r.SGWC_TEID),
+			zap.Uint8s("ebis", r.EBIs),
 		}
-		if err := s.s11.SendMBR(mmeUEID, mbr); err != nil {
-			log.Warn("s1ap: HandoverNotify: MBR failed — UE is on target eNB regardless", zap.Error(err))
-			metrics.HandoverTotal.WithLabelValues("execution", "s11_error").Inc()
+		if r.Err == nil {
+			log.Info("s1ap: HandoverNotify: session Modify Bearer accepted", fields...)
+			continue
 		}
+		failed++
+		log.Warn("s1ap: HandoverNotify: session Modify Bearer failed; downlink still points at the source",
+			append(fields, zap.Error(r.Err))...)
+	}
+	if failed > 0 {
+		metrics.HandoverTotal.WithLabelValues("execution", "s11_error").Inc()
+	} else {
+		metrics.HandoverTotal.WithLabelValues("execution", "success").Inc()
+	}
+	log.Info("s1ap: HandoverNotify: releasing source eNB",
+		zap.String("src_addr", srcAddr),
+		zap.Int("failed_sessions", failed),
+		zap.Int("total_sessions", len(results)))
 
-		// UE IS on target eNB regardless of MBR outcome — commit the switch.
-		ue.Lock()
-		ue.ENBS1APID = tgtENBUEID
-		ue.ENBGlobalID = tgtAddr
-		ue.ENBU_TEID = newTEID
-		ue.ENBU_IP = append(net.IP(nil), newIP...)
-		ue.HOState = uecontext.HOStateNone
-		ue.HOSrcENBAddr = ""
-		ue.HOSrcENBS1APID = 0
-		ue.HOTargetENBAddr = ""
-		ue.HOTargetENBUEID = 0
-		ue.HOTargetENBU_TEID = 0
-		ue.HOTargetENBU_IP = nil
-		ue.ClearHOBearerState()
-		ue.HOSrcToTgtContainer = nil
-		ue.SetECMState(emm.ECMConnected)
+	s.sendUEContextReleaseCommandCause(srcAddr, mmeUEID, srcENBUEID,
+		ies.CauseGroupRadioNetwork, ies.CauseRadioNetworkSuccessfulHandover)
 
-		// Advance NH/NCC for the next handover (TS 33.401 §7.2.8).
-		if len(ue.NH) == 32 {
-			if nextNH, nhErr := security.DeriveNH(ue.KASME, ue.NH); nhErr == nil {
-				ue.NH = nextNH
-				ue.NCC = (ue.NCC + 1) % 8
+	if current, ok := s.ueManager.GetByMMEID(mmeUEID); ok && current == ue {
+		s.persistUERecoverySnapshot(ue, models.RecoveryStateActiveSnapshot, "ESTABLISHED")
+	}
+}
+
+// handoverNotifyBearersLocked returns the admitted E-RABs with their target
+// eNB S1-U endpoints. A context without per-E-RAB admission state falls back
+// to the primary default bearer endpoint.
+func handoverNotifyBearersLocked(ue *uecontext.Context) []pathSwitchBearer {
+	out := make([]pathSwitchBearer, 0, len(ue.HOAdmittedBearers))
+	for _, b := range ue.HOAdmittedBearers {
+		out = append(out, pathSwitchBearer{EBI: b.EBI, TEID: b.ENBU_TEID, IP: append(net.IP(nil), b.ENBU_IP...)})
+	}
+	if len(out) == 0 && ue.DefaultEBI != 0 && ue.HOTargetENBU_TEID != 0 {
+		out = append(out, pathSwitchBearer{EBI: ue.DefaultEBI, TEID: ue.HOTargetENBU_TEID, IP: append(net.IP(nil), ue.HOTargetENBU_IP...)})
+	}
+	return out
+}
+
+// markHONotAdmittedBearersLocked records that bearers the target eNB did not
+// admit have no radio bearer after the handover: their eNB S1-U endpoint is
+// gone and they are excluded from S1-U path updates until re-established.
+func markHONotAdmittedBearersLocked(ue *uecontext.Context, ebis []uint8) {
+	for _, ebi := range ebis {
+		for _, pdn := range ue.PDNs {
+			if pdn != nil && pdn.DefaultEBI == ebi {
+				pdn.ERABEstablished = false
+				pdn.ENBU_TEID = 0
+				pdn.ENBU_IP = nil
 			}
 		}
-
-		ue.Unlock()
-
-		metrics.HandoverTotal.WithLabelValues("execution", "success").Inc()
-		log.Info("s1ap: HandoverNotify: success, releasing source eNB",
-			zap.String("src_addr", srcAddr))
-
-		// Release source eNB UE context.
-		s.sendUEContextReleaseCommandCause(srcAddr, mmeUEID, srcENBUEID,
-			ies.CauseGroupRadioNetwork, ies.CauseRadioNetworkSuccessfulHandover)
-
-		s.persistUERecoverySnapshot(ue, models.RecoveryStateActiveSnapshot, "ESTABLISHED")
-	}()
+		for _, bearer := range ue.DedicatedBearers {
+			if bearer != nil && bearer.AssignedEBI == ebi {
+				bearer.ERABEstablished = false
+				bearer.ENBS1UTEID = 0
+				bearer.ENBS1UIP = nil
+			}
+		}
+	}
 }
 
 // handoverPrepTimeout fires when T_HO_PREP expires. Sends Prep Failure to source and clears HO state.

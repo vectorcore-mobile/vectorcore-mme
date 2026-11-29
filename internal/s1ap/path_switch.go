@@ -229,13 +229,8 @@ func pathSwitchSessionMBRs(ue *uecontext.Context, requested []pathSwitchBearer) 
 	}
 
 	known := make(map[uint8]struct{}, len(ue.PDNs)+len(ue.DedicatedBearers)+1)
-	pdnByDefaultEBI := make(map[uint8]*uecontext.PDNContext, len(ue.PDNs))
 	for _, pdn := range ue.PDNs {
-		if pdn == nil || pdn.DefaultEBI == 0 {
-			continue
-		}
-		pdnByDefaultEBI[pdn.DefaultEBI] = pdn
-		if !pdn.ERABEstablished || pdn.ModifyBearerFailed {
+		if pdn == nil || pdn.DefaultEBI == 0 || !pdn.ERABEstablished || pdn.ModifyBearerFailed {
 			continue
 		}
 		known[pdn.DefaultEBI] = struct{}{}
@@ -243,17 +238,52 @@ func pathSwitchSessionMBRs(ue *uecontext.Context, requested []pathSwitchBearer) 
 	if ue.DefaultEBI != 0 && ue.SGWU_TEID != 0 && len(ue.SGWU_IP) != 0 {
 		known[ue.DefaultEBI] = struct{}{}
 	}
-	linkedEBI := make(map[uint8]uint8, len(ue.DedicatedBearers))
 	for _, bearer := range ue.DedicatedBearers {
 		if bearer == nil || bearer.AssignedEBI == 0 || !bearer.ERABEstablished || bearer.SGWS1UTEID == 0 || len(bearer.SGWS1UIP) == 0 {
 			continue
 		}
 		known[bearer.AssignedEBI] = struct{}{}
-		linkedEBI[bearer.AssignedEBI] = bearer.LinkedEBI
 	}
 
-	// sessionFor resolves the S11 session owning a bearer. The legacy
-	// UE-level session is used only for the primary PDN (ue.DefaultEBI).
+	seen := make(map[uint8]struct{}, len(requested))
+	for _, bearer := range requested {
+		if bearer.TEID == 0 || len(bearer.IP) == 0 {
+			return nil, fmt.Errorf("path switch E-RAB: missing transport for EBI %d", bearer.EBI)
+		}
+		if _, ok := seen[bearer.EBI]; ok {
+			return nil, fmt.Errorf("path switch E-RAB: duplicate EBI %d", bearer.EBI)
+		}
+		if _, ok := known[bearer.EBI]; !ok {
+			return nil, fmt.Errorf("path switch E-RAB: unknown EBI %d", bearer.EBI)
+		}
+		seen[bearer.EBI] = struct{}{}
+	}
+	reqs, unresolved := groupBearersBySessionLocked(ue, requested)
+	if len(unresolved) > 0 {
+		return nil, fmt.Errorf("path switch E-RAB: no S11 session for EBI %d", unresolved[0])
+	}
+	return reqs, nil
+}
+
+// groupBearersBySessionLocked builds one Modify Bearer Request per owning S-GW
+// S11 session for the given bearers and their new eNB S1-U endpoints.
+// Dedicated bearers travel with the PDN they are linked to; the legacy
+// UE-level session is used only for the primary PDN (ue.DefaultEBI). Bearers
+// whose session cannot be resolved are returned in unresolved. Requests are
+// ordered by their lowest EBI, bearers within a request by EBI.
+func groupBearersBySessionLocked(ue *uecontext.Context, bearers []pathSwitchBearer) (reqs []*gtpv2.ModifyBearerRequest, unresolved []uint8) {
+	pdnByDefaultEBI := make(map[uint8]*uecontext.PDNContext, len(ue.PDNs))
+	for _, pdn := range ue.PDNs {
+		if pdn != nil && pdn.DefaultEBI != 0 {
+			pdnByDefaultEBI[pdn.DefaultEBI] = pdn
+		}
+	}
+	linkedEBI := make(map[uint8]uint8, len(ue.DedicatedBearers))
+	for _, bearer := range ue.DedicatedBearers {
+		if bearer != nil && bearer.AssignedEBI != 0 {
+			linkedEBI[bearer.AssignedEBI] = bearer.LinkedEBI
+		}
+	}
 	sessionFor := func(ebi uint8) (string, uint32, bool) {
 		owner := ebi
 		if linked, ok := linkedEBI[ebi]; ok {
@@ -273,21 +303,11 @@ func pathSwitchSessionMBRs(ue *uecontext.Context, requested []pathSwitchBearer) 
 		teid uint32
 	}
 	groups := make(map[sessionKey]*gtpv2.ModifyBearerRequest)
-	seen := make(map[uint8]struct{}, len(requested))
-	for _, bearer := range requested {
-		if bearer.TEID == 0 || len(bearer.IP) == 0 {
-			return nil, fmt.Errorf("path switch E-RAB: missing transport for EBI %d", bearer.EBI)
-		}
-		if _, ok := seen[bearer.EBI]; ok {
-			return nil, fmt.Errorf("path switch E-RAB: duplicate EBI %d", bearer.EBI)
-		}
-		if _, ok := known[bearer.EBI]; !ok {
-			return nil, fmt.Errorf("path switch E-RAB: unknown EBI %d", bearer.EBI)
-		}
-		seen[bearer.EBI] = struct{}{}
+	for _, bearer := range bearers {
 		addr, teid, ok := sessionFor(bearer.EBI)
 		if !ok {
-			return nil, fmt.Errorf("path switch E-RAB: no S11 session for EBI %d", bearer.EBI)
+			unresolved = append(unresolved, bearer.EBI)
+			continue
 		}
 		key := sessionKey{addr: addr, teid: teid}
 		req := groups[key]
@@ -306,13 +326,13 @@ func pathSwitchSessionMBRs(ue *uecontext.Context, requested []pathSwitchBearer) 
 		})
 	}
 
-	out := make([]*gtpv2.ModifyBearerRequest, 0, len(groups))
+	reqs = make([]*gtpv2.ModifyBearerRequest, 0, len(groups))
 	for _, req := range groups {
 		sort.Slice(req.Bearers, func(i, j int) bool { return req.Bearers[i].EBI < req.Bearers[j].EBI })
-		out = append(out, req)
+		reqs = append(reqs, req)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Bearers[0].EBI < out[j].Bearers[0].EBI })
-	return out, nil
+	sort.Slice(reqs, func(i, j int) bool { return reqs[i].Bearers[0].EBI < reqs[j].Bearers[0].EBI })
+	return reqs, unresolved
 }
 
 func applyPathSwitchBearersLocked(ue *uecontext.Context, bearers []pathSwitchBearer) {

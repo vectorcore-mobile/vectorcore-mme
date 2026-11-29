@@ -19,6 +19,8 @@ var (
 )
 
 const (
+	mbSGWAddr          = "10.99.1.1:2123"
+	mbIMSS11TEID       = uint32(0xAABB0006)
 	mbInternetSGWUTEID = uint32(0xCCDD0001)
 	mbIMSSGWUTEID      = uint32(0xCCDD0006)
 	mbVoiceSGWUTEID    = uint32(0xCCDD0007)
@@ -59,9 +61,12 @@ func makeMultiBearerHOUE(srv *Server) *uecontext.Context {
 		APNAMBRDown:             256,
 		APNAMBRUp:               256,
 	}
+	ue.SGWAddress = mbSGWAddr
 	ue.PDNs["internet"] = &uecontext.PDNContext{
 		APN:             "internet",
 		DefaultEBI:      5,
+		SGWAddress:      mbSGWAddr,
+		SGWC_TEID:       ue.SGWC_TEID,
 		SGWU_TEID:       mbInternetSGWUTEID,
 		SGWU_IP:         append(net.IP(nil), mbInternetSGWU...),
 		NASAccepted:     true,
@@ -71,6 +76,8 @@ func makeMultiBearerHOUE(srv *Server) *uecontext.Context {
 	ue.PDNs["ims"] = &uecontext.PDNContext{
 		APN:             "ims",
 		DefaultEBI:      6,
+		SGWAddress:      mbSGWAddr,
+		SGWC_TEID:       mbIMSS11TEID,
 		SGWU_TEID:       mbIMSSGWUTEID,
 		SGWU_IP:         append(net.IP(nil), mbIMSSGWU...),
 		NASAccepted:     true,

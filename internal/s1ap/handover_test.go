@@ -58,6 +58,17 @@ func setupTwoENBServer(s11 S11Client) (*Server, chan []byte, chan []byte) {
 	srv.enbs.Store(tgtAddr, tgtEnb)
 	srv.sends.Store(srcAddr, (chan<- []byte)(srcCh))
 	srv.sends.Store(tgtAddr, (chan<- []byte)(tgtCh))
+	// An mbrMockS11 answers every MBR with Request Accepted, as an S-GW would;
+	// tests may replace mock.onMBR.
+	if mock, ok := s11.(*mbrMockS11); ok {
+		mock.mu.Lock()
+		if mock.onMBR == nil {
+			mock.onMBR = func(mmeUEID uint32, req *gtpv2.ModifyBearerRequest) {
+				go srv.HandleMBRResult(mmeUEID, req.CorrelationID, &gtpv2.ModifyBearerResponse{Cause: gtpv2.CauseRequestAccepted}, nil)
+			}
+		}
+		mock.mu.Unlock()
+	}
 	return srv, srcCh, tgtCh
 }
 
