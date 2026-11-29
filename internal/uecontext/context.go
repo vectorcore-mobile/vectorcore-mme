@@ -407,7 +407,10 @@ type Context struct {
 	HOTargetENBUEID     uint32
 	HOTargetENBU_TEID   uint32 // from E-RABAdmittedList
 	HOTargetENBU_IP     net.IP
-	HOSrcToTgtContainer []byte // forwarded opaquely to target eNB
+	HOSrcToTgtContainer []byte           // forwarded opaquely to target eNB
+	HORequestedEBIs     []uint8          // E-RABs offered to the target eNB in Handover Request
+	HOAdmittedBearers   []HOTargetBearer // per-E-RAB target eNB S1-U from E-RABAdmittedList
+	HONotAdmittedEBIs   []uint8          // offered but not admitted by the target eNB
 
 	// S10 inter-MME TAU transient state (cleared after Context Acknowledge is sent)
 	S10OldMMEAddr string // old MME UDP addr ("ip:port") for sending Context Acknowledge
@@ -905,6 +908,22 @@ func (c *Context) CancelActivationTimers() {
 			c.StopTimer(fmt.Sprintf("T3485:%d", proc.AssignedEBI))
 		}
 	}
+}
+
+// HOTargetBearer is one E-RAB admitted by the S1 handover target eNB and its
+// downlink S1-U endpoint.
+type HOTargetBearer struct {
+	EBI       uint8
+	ENBU_TEID uint32
+	ENBU_IP   net.IP
+}
+
+// ClearHOBearerState drops the per-E-RAB S1 handover state. The caller holds
+// the context lock.
+func (c *Context) ClearHOBearerState() {
+	c.HORequestedEBIs = nil
+	c.HOAdmittedBearers = nil
+	c.HONotAdmittedEBIs = nil
 }
 
 // HOState represents the S1 handover preparation/execution state.

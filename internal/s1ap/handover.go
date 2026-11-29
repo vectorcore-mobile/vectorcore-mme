@@ -83,8 +83,11 @@ func (s *Server) handleHandoverRequired(remoteAddr string, p *pdu.PDU, ieList []
 	hoState := ue.HOState
 	nh := append([]byte(nil), ue.NH...)
 	ncc := ue.NCC
-	sgwuTEID := ue.SGWU_TEID
-	sgwuIP := append([]byte(nil), ue.SGWU_IP...)
+	// Every established bearer is offered to the target: each PDN's default
+	// bearer and its dedicated bearers, with their own QoS and S-GW S1-U
+	// endpoint (the same selection Service Request uses for Initial Context
+	// Setup).
+	hoBearers, hoBearerErr := retainedResumeBearersLocked(ue, true)
 	ueNetCap := ue.UENetworkCapability
 	intAlg := ue.IntAlg
 	encAlg := ue.EncAlg
@@ -157,6 +160,24 @@ func (s *Server) handleHandoverRequired(remoteAddr string, p *pdu.PDU, ieList []
 			ies.EncodeCause(ies.CauseGroupRadioNetwork, ies.CauseRadioNetworkUnspecified))
 		return
 	}
+	if hoBearerErr != nil || !hoBearersIncludeEBI(hoBearers, defaultEBI) {
+		log.Warn("s1ap: HandoverRequired: cannot build handover E-RAB list",
+			zap.Int("bearer_count", len(hoBearers)),
+			zap.Uint8("default_ebi", defaultEBI),
+			zap.Error(hoBearerErr))
+		metrics.HandoverTotal.WithLabelValues("preparation", "no_bearer").Inc()
+		s.sendHandoverPrepFailure(remoteAddr, mmeUEID, enbUEID,
+			ies.EncodeCause(ies.CauseGroupRadioNetwork, ies.CauseRadioNetworkUnspecified))
+		return
+	}
+	erabListValue, err := encodeHOERABList(hoBearers)
+	if err != nil {
+		log.Warn("s1ap: HandoverRequired: handover E-RAB list encode failed", zap.Error(err))
+		metrics.HandoverTotal.WithLabelValues("preparation", "no_bearer").Inc()
+		s.sendHandoverPrepFailure(remoteAddr, mmeUEID, enbUEID,
+			ies.EncodeCause(ies.CauseGroupRadioNetwork, ies.CauseRadioNetworkUnspecified))
+		return
+	}
 
 	targetGlobalID, err := decodeTargetID(targetIDBytes)
 	if err != nil {
@@ -177,7 +198,11 @@ func (s *Server) handleHandoverRequired(remoteAddr string, p *pdu.PDU, ieList []
 		return
 	}
 
-	log = log.With(zap.String("target_addr", targetAddr))
+	requestedEBIs := make([]uint8, 0, len(hoBearers))
+	for _, b := range hoBearers {
+		requestedEBIs = append(requestedEBIs, b.EBI)
+	}
+	log = log.With(zap.String("target_addr", targetAddr), zap.Uint8s("erab_ids", requestedEBIs))
 	log.Info("s1ap: HandoverRequired: sending Handover Request to target")
 
 	ue.Lock()
@@ -186,21 +211,14 @@ func (s *Server) handleHandoverRequired(remoteAddr string, p *pdu.PDU, ieList []
 	ue.HOSrcENBS1APID = srcENBS1APID
 	ue.HOTargetENBAddr = targetAddr
 	ue.HOSrcToTgtContainer = srcToTgtBytes
+	ue.ClearHOBearerState()
+	ue.HORequestedEBIs = requestedEBIs
 	ue.StartTimer("T_HO_PREP", 2*time.Second, func() {
 		s.handoverPrepTimeout(mmeUEID, enbUEID)
 	})
 	ue.Unlock()
 
-	b := &BearerInfo{
-		EBI:                     defaultEBI,
-		QCI:                     apnCfg.QCI,
-		ARPPriority:             apnCfg.ARPPriority,
-		PreemptionCapability:    apnCfg.PreemptionCapability,
-		PreemptionVulnerability: apnCfg.PreemptionVulnerability,
-		SGWU_TEID:               sgwuTEID,
-		SGWU_IP:                 sgwuIP,
-	}
-	s.sendHandoverRequest(targetAddr, mmeUEID, b, effectiveAMBR.Downlink, effectiveAMBR.Uplink, nh, ncc, causeBytes, srcToTgtBytes, ueNetCap, intAlg, encAlg, accessRestriction, servingTAI)
+	s.sendHandoverRequest(targetAddr, mmeUEID, erabListValue, effectiveAMBR.Downlink, effectiveAMBR.Uplink, nh, ncc, causeBytes, srcToTgtBytes, ueNetCap, intAlg, encAlg, accessRestriction, servingTAI)
 }
 
 // handleHandoverRequestAck handles S1AP Handover Request Acknowledge from the target eNB.
@@ -263,9 +281,15 @@ func (s *Server) handleHandoverRequestAck(remoteAddr string, p *pdu.PDU, ieList 
 		ue.HOSrcENBS1APID = 0
 		ue.HOTargetENBAddr = ""
 		ue.HOSrcToTgtContainer = nil
+		ue.ClearHOBearerState()
 		ue.Unlock()
 		s.sendHandoverPrepFailure(srcAddr, mmeUEID, srcENBUEID,
 			ies.EncodeCause(ies.CauseGroupRadioNetwork, ies.CauseRadioNetworkUnspecified))
+		// The target already allocated resources for this UE; release them.
+		if tgtENBUEID != 0 {
+			s.sendUEContextReleaseCommandCause(tgtAddr, mmeUEID, tgtENBUEID,
+				ies.CauseGroupRadioNetwork, ies.CauseRadioNetworkUnspecified)
+		}
 	}
 
 	// Target-ToSource-TransparentContainer is mandatory with criticality
@@ -277,21 +301,42 @@ func (s *Server) handleHandoverRequestAck(remoteAddr string, p *pdu.PDU, ieList 
 		return
 	}
 
-	ebi, teid, ip, err := decodeERABAdmittedList(admittedListBytes)
+	admitted, err := decodeERABAdmittedListAll(admittedListBytes)
 	if err != nil {
 		log.Warn("s1ap: HandoverRequestAck: E-RABAdmittedList decode failed", zap.Error(err))
 		failPreparation()
 		return
 	}
 
+	ue.Lock()
+	requested := append([]uint8(nil), ue.HORequestedEBIs...)
+	defaultEBI := ue.DefaultEBI
+	ue.Unlock()
+	notAdmitted, primary, admitErr := classifyHOAdmittedBearers(requested, admitted, defaultEBI)
+	if admitErr != nil {
+		log.Warn("s1ap: HandoverRequestAck: unusable E-RAB admission", zap.Error(admitErr))
+		failPreparation()
+		return
+	}
+
+	admittedEBIs := make([]uint8, 0, len(admitted))
+	for _, b := range admitted {
+		admittedEBIs = append(admittedEBIs, b.EBI)
+	}
 	log.Info("s1ap: HandoverRequestAck: sending Handover Command",
-		zap.Uint8("ebi", ebi), zap.Uint32("tgt_teid", teid), zap.Stringer("tgt_ip", ip))
+		zap.Uint8s("admitted_erab_ids", admittedEBIs),
+		zap.Uint8s("not_admitted_erab_ids", notAdmitted),
+		zap.Uint8("default_ebi", primary.EBI),
+		zap.Uint32("tgt_teid", primary.ENBU_TEID), zap.Stringer("tgt_ip", primary.ENBU_IP))
 
 	ue.Lock()
 	ue.StopTimer("T_HO_PREP")
 	ue.HOTargetENBUEID = tgtENBUEID
-	ue.HOTargetENBU_TEID = teid
-	ue.HOTargetENBU_IP = append(net.IP(nil), ip...)
+	// Primary default bearer endpoint, used by Handover Notify's MBR.
+	ue.HOTargetENBU_TEID = primary.ENBU_TEID
+	ue.HOTargetENBU_IP = append(net.IP(nil), primary.ENBU_IP...)
+	ue.HOAdmittedBearers = admitted
+	ue.HONotAdmittedEBIs = notAdmitted
 	ue.HOState = uecontext.HOStateExecuting
 	ue.StartTimer("T_HO_EXEC", 10*time.Second, func() {
 		s.handoverExecTimeout(mmeUEID, tgtAddr, tgtENBUEID)
@@ -299,7 +344,7 @@ func (s *Server) handleHandoverRequestAck(remoteAddr string, p *pdu.PDU, ieList 
 	ue.Unlock()
 
 	metrics.HandoverTotal.WithLabelValues("preparation", "success").Inc()
-	s.sendHandoverCommand(srcAddr, mmeUEID, srcENBUEID, tgtToSrcBytes)
+	s.sendHandoverCommand(srcAddr, mmeUEID, srcENBUEID, tgtToSrcBytes, notAdmitted)
 }
 
 // handleHandoverRequestFailure handles S1AP Handover Request Failure (target rejected).
@@ -350,6 +395,7 @@ func (s *Server) handleHandoverRequestFailure(remoteAddr string, p *pdu.PDU, ieL
 	ue.HOSrcENBS1APID = 0
 	ue.HOTargetENBAddr = ""
 	ue.HOSrcToTgtContainer = nil
+	ue.ClearHOBearerState()
 	ue.Unlock()
 
 	s.sendHandoverPrepFailure(srcAddr, mmeUEID, srcENBUEID,
@@ -420,6 +466,7 @@ func (s *Server) handleHandoverCancel(remoteAddr string, p *pdu.PDU, ieList []pd
 	ue.HOTargetENBUEID = 0
 	ue.HOTargetENBU_TEID = 0
 	ue.HOTargetENBU_IP = nil
+	ue.ClearHOBearerState()
 	ue.HOSrcToTgtContainer = nil
 	ue.Unlock()
 
@@ -593,6 +640,7 @@ func (s *Server) handleHandoverNotify(remoteAddr string, p *pdu.PDU, ieList []pd
 		ue.HOTargetENBUEID = 0
 		ue.HOTargetENBU_TEID = 0
 		ue.HOTargetENBU_IP = nil
+		ue.ClearHOBearerState()
 		ue.HOSrcToTgtContainer = nil
 		ue.SetECMState(emm.ECMConnected)
 
@@ -636,6 +684,7 @@ func (s *Server) handoverPrepTimeout(mmeUEID, srcENBUEID uint32) {
 	ue.HOSrcENBS1APID = 0
 	ue.HOTargetENBAddr = ""
 	ue.HOSrcToTgtContainer = nil
+	ue.ClearHOBearerState()
 	ue.Unlock()
 
 	s.log.Warn("s1ap: T_HO_PREP expired, sending Prep Failure",
@@ -665,6 +714,7 @@ func (s *Server) handoverExecTimeout(mmeUEID uint32, tgtAddr string, tgtENBUEID 
 	ue.HOTargetENBUEID = 0
 	ue.HOTargetENBU_TEID = 0
 	ue.HOTargetENBU_IP = nil
+	ue.ClearHOBearerState()
 	ue.HOSrcToTgtContainer = nil
 	ue.Unlock()
 
@@ -707,56 +757,72 @@ func (s *Server) findENBByGlobalID(g ies.GlobalENBID) (string, bool) {
 	return foundAddr, foundAddr != ""
 }
 
-// decodeERABAdmittedList parses the E-RABAdmittedList IE value (IE 18) and returns
-// the first item's E-RAB-ID, downlink S1-U GTP-TEID, and IP address.
-//
-// Wire format (SEQUENCE OF, each item is an IE container):
-//
-//	count (1..256), align
-//	[id:2B][crit:2bits][opentype] for each item
-//	Inner E-RABAdmittedItem SEQUENCE:
-//	  ext(0,1b) | dL-transportLayerAddress opt(1b) | dL-gTP-TEID opt(1b) |
-//	  uL-TransportLayerAddress opt(1b) | uL-GTP-TEID opt(1b) | iE-Extensions opt(1b)  — 6 bits total
-//	  E-RAB-ID (0..15, 4b) — no alignment before this
-//	  transportLayerAddress BIT STRING (1..160,...)
-//	  GTP-TEID OCTET STRING (SIZE 4)
+// decodeERABAdmittedList returns the first item of an E-RABAdmittedList.
 func decodeERABAdmittedList(data []byte) (ebi uint8, teid uint32, ip net.IP, err error) {
+	items, err := decodeERABAdmittedListAll(data)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	return items[0].EBI, items[0].ENBU_TEID, items[0].ENBU_IP, nil
+}
+
+// decodeERABAdmittedListAll parses every E-RABAdmittedItem (TS 36.413
+// §9.1.5.5) of an E-RABAdmittedList IE value.
+//
+//	E-RABAdmittedItem ::= SEQUENCE {
+//	  e-RAB-ID, transportLayerAddress, gTP-TEID,
+//	  dL-transportLayerAddress OPTIONAL, dL-gTP-TEID OPTIONAL,
+//	  uL-TransportLayerAddress OPTIONAL, uL-GTP-TEID OPTIONAL,
+//	  iE-Extensions OPTIONAL, ... }
+//
+// Only the mandatory downlink S1-U endpoint is used; data forwarding tunnels
+// are ignored.
+func decodeERABAdmittedListAll(data []byte) ([]uecontext.HOTargetBearer, error) {
 	if len(data) < 2 {
-		return 0, 0, nil, fmt.Errorf("s1ap: E-RABAdmittedList: too short")
+		return nil, fmt.Errorf("s1ap: E-RABAdmittedList: too short")
 	}
 	r := aper.NewBitReader(data)
 
 	count, decErr := aper.DecodeConstrainedWholeNumber(r, 1, 256)
 	if decErr != nil || count == 0 {
-		return 0, 0, nil, fmt.Errorf("s1ap: E-RABAdmittedList: bad count")
+		return nil, fmt.Errorf("s1ap: E-RABAdmittedList: bad count")
 	}
 	r.AlignToByte()
 
-	// IE wrapper.
-	if _, decErr = aper.DecodeConstrainedWholeNumber(r, 0, 65535); decErr != nil {
-		return 0, 0, nil, fmt.Errorf("s1ap: E-RABAdmittedList: IE ID decode failed")
+	out := make([]uecontext.HOTargetBearer, 0, int(count))
+	for i := 0; i < int(count); i++ {
+		if _, decErr = aper.DecodeConstrainedWholeNumber(r, 0, 65535); decErr != nil {
+			return nil, fmt.Errorf("s1ap: E-RABAdmittedList item %d: IE ID decode failed", i)
+		}
+		if _, decErr = aper.DecodeCriticality(r); decErr != nil {
+			return nil, fmt.Errorf("s1ap: E-RABAdmittedList item %d: criticality decode failed", i)
+		}
+		itemBytes, decErr := aper.ReadOpenType(r)
+		if decErr != nil {
+			return nil, fmt.Errorf("s1ap: E-RABAdmittedList item %d: open type read failed", i)
+		}
+		item, decErr := decodeERABAdmittedItem(itemBytes)
+		if decErr != nil {
+			return nil, fmt.Errorf("s1ap: E-RABAdmittedList item %d: %w", i, decErr)
+		}
+		out = append(out, item)
 	}
-	if _, decErr = aper.DecodeCriticality(r); decErr != nil {
-		return 0, 0, nil, fmt.Errorf("s1ap: E-RABAdmittedList: criticality decode failed")
-	}
-	itemBytes, decErr := aper.ReadOpenType(r)
-	if decErr != nil {
-		return 0, 0, nil, fmt.Errorf("s1ap: E-RABAdmittedList: open type read failed")
-	}
+	return out, nil
+}
 
-	// Decode inner E-RABAdmittedItem SEQUENCE.
+func decodeERABAdmittedItem(itemBytes []byte) (uecontext.HOTargetBearer, error) {
 	ir := aper.NewBitReader(itemBytes)
-	// 6 preamble bits: ext + 5 optionals (all 0 for minimal case)
+	// Preamble: extension bit + 5 optional-presence bits.
 	for i := 0; i < 6; i++ {
-		if _, decErr = ir.ReadBit(); decErr != nil {
-			return 0, 0, nil, fmt.Errorf("s1ap: E-RABAdmittedItem: preamble bit %d: %w", i, decErr)
+		if _, err := ir.ReadBit(); err != nil {
+			return uecontext.HOTargetBearer{}, fmt.Errorf("E-RABAdmittedItem: preamble bit %d: %w", i, err)
 		}
 	}
 
 	// E-RAB-ID (0..15, 4 bits) — immediately after preamble bits, no alignment.
-	erabID, decErr := aper.DecodeConstrainedWholeNumber(ir, 0, 15)
-	if decErr != nil {
-		return 0, 0, nil, fmt.Errorf("s1ap: E-RABAdmittedItem: E-RAB-ID: %w", decErr)
+	erabID, err := aper.DecodeConstrainedWholeNumber(ir, 0, 15)
+	if err != nil {
+		return uecontext.HOTargetBearer{}, fmt.Errorf("E-RABAdmittedItem: E-RAB-ID: %w", err)
 	}
 
 	// transportLayerAddress BIT STRING (1..160,...).
@@ -769,47 +835,153 @@ func decodeERABAdmittedList(data []byte) (ebi uint8, teid uint32, ip net.IP, err
 	}
 	ir.AlignToByte()
 	numBytes := int((addrBits + 7) / 8)
-	addrData, decErr := ir.ReadOctets(numBytes)
-	if decErr != nil || numBytes < 4 {
-		return 0, 0, nil, fmt.Errorf("s1ap: E-RABAdmittedItem: transport address: %w", decErr)
+	addrData, err := ir.ReadOctets(numBytes)
+	if err != nil || numBytes < 4 {
+		return uecontext.HOTargetBearer{}, fmt.Errorf("E-RABAdmittedItem: transport address: %w", err)
 	}
-	parsedIP := net.IP(addrData[:4]).To4()
+	parsedIP := net.IP(append([]byte(nil), addrData[:4]...)).To4()
 
 	// GTP-TEID OCTET STRING (SIZE 4) — fixed, no length prefix.
 	ir.AlignToByte()
-	teidBytes, decErr := ir.ReadOctets(4)
-	if decErr != nil {
-		return 0, 0, nil, fmt.Errorf("s1ap: E-RABAdmittedItem: GTP-TEID: %w", decErr)
+	teidBytes, err := ir.ReadOctets(4)
+	if err != nil {
+		return uecontext.HOTargetBearer{}, fmt.Errorf("E-RABAdmittedItem: GTP-TEID: %w", err)
 	}
 
-	return uint8(erabID), binary.BigEndian.Uint32(teidBytes), parsedIP, nil
+	return uecontext.HOTargetBearer{
+		EBI:       uint8(erabID),
+		ENBU_TEID: binary.BigEndian.Uint32(teidBytes),
+		ENBU_IP:   parsedIP,
+	}, nil
 }
 
-// encodeHOERABList encodes an E-RABToBeSetupListHOReq (IE 53) with one item (IE 27).
-// The item body is identical to encodeERABList with no NAS-PDU; only the IE IDs differ.
-func encodeHOERABList(b *BearerInfo) ([]byte, error) {
-	if b == nil {
-		return nil, fmt.Errorf("s1ap: handover E-RAB requires bearer info")
+// classifyHOAdmittedBearers checks the target's admitted E-RABs against those
+// offered and returns the offered-but-not-admitted EBIs plus the primary
+// default bearer's admitted endpoint. The primary default bearer must be
+// admitted: Handover Notify switches it on S11.
+func classifyHOAdmittedBearers(requested []uint8, admitted []uecontext.HOTargetBearer, defaultEBI uint8) ([]uint8, uecontext.HOTargetBearer, error) {
+	offered := make(map[uint8]struct{}, len(requested))
+	for _, ebi := range requested {
+		offered[ebi] = struct{}{}
+	}
+	seen := make(map[uint8]struct{}, len(admitted))
+	var primary uecontext.HOTargetBearer
+	havePrimary := false
+	for _, b := range admitted {
+		if _, ok := offered[b.EBI]; !ok {
+			return nil, primary, fmt.Errorf("target admitted E-RAB %d that was not offered", b.EBI)
+		}
+		if _, dup := seen[b.EBI]; dup {
+			return nil, primary, fmt.Errorf("target admitted E-RAB %d twice", b.EBI)
+		}
+		if b.ENBU_TEID == 0 || len(b.ENBU_IP) == 0 {
+			return nil, primary, fmt.Errorf("target admitted E-RAB %d without an S1-U endpoint", b.EBI)
+		}
+		seen[b.EBI] = struct{}{}
+		if b.EBI == defaultEBI {
+			primary = b
+			havePrimary = true
+		}
+	}
+	if !havePrimary {
+		return nil, primary, fmt.Errorf("target did not admit the default bearer E-RAB %d", defaultEBI)
+	}
+	var notAdmitted []uint8
+	for _, ebi := range requested {
+		if _, ok := seen[ebi]; !ok {
+			notAdmitted = append(notAdmitted, ebi)
+		}
+	}
+	return notAdmitted, primary, nil
+}
+
+func hoBearersIncludeEBI(bearers []BearerInfo, ebi uint8) bool {
+	for _, b := range bearers {
+		if b.EBI == ebi {
+			return true
+		}
+	}
+	return false
+}
+
+// encodeHOERABList encodes an E-RABToBeSetupListHOReq (IE 53) with one
+// E-RABToBeSetupItemHOReq (IE 27) per bearer (TS 36.413 §9.1.5.4):
+//
+//	E-RABToBeSetupItemHOReq ::= SEQUENCE {
+//	  e-RAB-ID, transportLayerAddress, gTP-TEID,
+//	  e-RABlevelQosParameters,
+//	  iE-Extensions OPTIONAL, ... }
+//
+// Data-Forwarding-Not-Possible is an extension IE, not a root field, so the
+// preamble is the extension bit plus one optional-presence bit.
+func encodeHOERABList(bearers []BearerInfo) ([]byte, error) {
+	if len(bearers) == 0 {
+		return nil, fmt.Errorf("s1ap: handover E-RAB list requires at least one bearer")
+	}
+	if len(bearers) > 256 {
+		return nil, fmt.Errorf("s1ap: handover E-RAB list has %d bearers, max 256", len(bearers))
+	}
+	ow := aper.NewBitWriter()
+	_ = aper.EncodeConstrainedWholeNumber(ow, int64(len(bearers)), 1, 256)
+	ow.AlignToByte()
+	for i := range bearers {
+		itemBody, err := encodeHOERABItemBody(bearers[i])
+		if err != nil {
+			return nil, err
+		}
+		innerContainer := pdu.EncodeIEContainer([]pdu.ProtocolIE{
+			{ID: pdu.IEERABToBeSetupItemHOReq, Criticality: aper.CriticalityReject, Value: itemBody},
+		})
+		if len(innerContainer) >= 2 {
+			innerContainer = innerContainer[2:] // strip count prefix
+		}
+		ow.WriteOctets(innerContainer)
+	}
+	return ow.Bytes(), nil
+}
+
+func encodeHOERABItemBody(b BearerInfo) ([]byte, error) {
+	if b.EBI > 15 {
+		return nil, fmt.Errorf("s1ap: handover E-RAB ID %d out of range", b.EBI)
 	}
 	if b.QCI == 0 {
-		return nil, fmt.Errorf("s1ap: handover E-RAB missing bearer QCI")
+		return nil, fmt.Errorf("s1ap: handover E-RAB %d missing bearer QCI", b.EBI)
 	}
 	if b.ARPPriority == 0 {
-		return nil, fmt.Errorf("s1ap: handover E-RAB missing bearer ARP priority")
+		return nil, fmt.Errorf("s1ap: handover E-RAB %d missing bearer ARP priority", b.EBI)
 	}
-	w := aper.NewBitWriter()
+	if b.SGWU_TEID == 0 || len(b.SGWU_IP) < 4 {
+		return nil, fmt.Errorf("s1ap: handover E-RAB %d missing S-GW S1-U endpoint", b.EBI)
+	}
+	gbrInfo, gbrPresent := deriveGBRQosInformation(b.QCI, b.BearerQoS)
 
-	// E-RABToBeSetupItemHOReq preamble: ext=0, data-fwd-not-possible opt=0, iE-Ext opt=0
+	w := aper.NewBitWriter()
 	w.WriteBit(0) // extension marker
-	w.WriteBit(0) // data-Forwarding-Not-Possible absent
 	w.WriteBit(0) // iE-Extensions absent
 
-	// E-RAB-ID (0..15)
+	// E-RAB-ID (0..15, extensible)
+	w.WriteBit(0)
 	_ = aper.EncodeConstrainedWholeNumber(w, int64(b.EBI), 0, 15)
+
+	// transportLayerAddress BIT STRING (SIZE 1..160, ...)
+	w.WriteBit(0) // no extension
+	_ = aper.EncodeConstrainedWholeNumber(w, 32, 1, 160)
+	w.AlignToByte()
+	w.WriteOctets(b.SGWU_IP[:4])
+
+	// GTP-TEID OCTET STRING (SIZE 4)
+	w.WriteOctet(byte(b.SGWU_TEID >> 24))
+	w.WriteOctet(byte(b.SGWU_TEID >> 16))
+	w.WriteOctet(byte(b.SGWU_TEID >> 8))
+	w.WriteOctet(byte(b.SGWU_TEID))
 
 	// E-RABLevelQoSParameters SEQUENCE
 	w.WriteBit(0) // extension marker
-	w.WriteBit(0) // gbrQosInformation absent
+	if gbrPresent {
+		w.WriteBit(1)
+	} else {
+		w.WriteBit(0)
+	}
 	w.WriteBit(0) // iE-Extensions absent
 	_ = aper.EncodeConstrainedWholeNumber(w, int64(b.QCI), 0, 255)
 	// AllocationAndRetentionPriority SEQUENCE
@@ -826,40 +998,15 @@ func encodeHOERABList(b *BearerInfo) ([]byte, error) {
 	} else {
 		_ = aper.EncodeConstrainedWholeNumber(w, 0, 0, 1)
 	}
-
-	// transportLayerAddress BIT STRING (SIZE 1..160)
-	w.WriteBit(0) // no extension
-	_ = aper.EncodeConstrainedWholeNumber(w, 32, 1, 160)
-	w.AlignToByte()
-	if len(b.SGWU_IP) >= 4 {
-		w.WriteOctets(b.SGWU_IP[:4])
-	} else {
-		w.WriteOctets([]byte{0, 0, 0, 0})
+	if gbrPresent {
+		w.WriteBit(0) // extension marker
+		w.WriteBit(0) // iE-Extensions absent
+		encodeBitRateForERABSetup(w, gbrInfo.MaxBitrateDL)
+		encodeBitRateForERABSetup(w, gbrInfo.MaxBitrateUL)
+		encodeBitRateForERABSetup(w, gbrInfo.GuaranteedBitrateDL)
+		encodeBitRateForERABSetup(w, gbrInfo.GuaranteedBitrateUL)
 	}
-
-	// GTP-TEID OCTET STRING (SIZE 4)
-	w.AlignToByte()
-	w.WriteOctet(byte(b.SGWU_TEID >> 24))
-	w.WriteOctet(byte(b.SGWU_TEID >> 16))
-	w.WriteOctet(byte(b.SGWU_TEID >> 8))
-	w.WriteOctet(byte(b.SGWU_TEID))
-
-	itemBody := w.Bytes()
-
-	// Wrap in inner IE container (IE 27, criticality=reject).
-	innerContainer := pdu.EncodeIEContainer([]pdu.ProtocolIE{
-		{ID: pdu.IEERABToBeSetupItemHOReq, Criticality: aper.CriticalityReject, Value: itemBody},
-	})
-	if len(innerContainer) >= 2 {
-		innerContainer = innerContainer[2:] // strip count prefix
-	}
-
-	// Outer: SEQUENCE OF count=1
-	ow := aper.NewBitWriter()
-	_ = aper.EncodeConstrainedWholeNumber(ow, 1, 1, 256)
-	ow.AlignToByte()
-	ow.WriteOctets(innerContainer)
-	return ow.Bytes(), nil
+	return w.Bytes(), nil
 }
 
 // handoverUESecurityCapabilities returns the EEA and EIA octets for the
@@ -885,7 +1032,7 @@ func handoverUESecurityCapabilities(ueNetCap []byte, encAlg, intAlg uint8) (eea,
 func (s *Server) sendHandoverRequest(
 	targetAddr string,
 	mmeUEID uint32,
-	b *BearerInfo,
+	erabListValue []byte,
 	ueAMBRDown uint64,
 	ueAMBRUp uint64,
 	nh []byte,
@@ -901,11 +1048,6 @@ func (s *Server) sendHandoverRequest(
 		causeBytes = ies.EncodeCause(ies.CauseGroupRadioNetwork, ies.CauseRadioNetworkUnspecified)
 	}
 
-	erabListValue, err := encodeHOERABList(b)
-	if err != nil {
-		s.log.Error("s1ap: failed to encode handover E-RAB list", zap.Error(err), zap.Uint32("mme_ue_id", mmeUEID))
-		return
-	}
 	secCtxValue := encodeSecurityContextIE(nh, ncc)
 
 	encAlgsByte, intAlgsByte := handoverUESecurityCapabilities(ueNetCap, encAlg, intAlg)
@@ -937,13 +1079,24 @@ func (s *Server) sendHandoverRequest(
 }
 
 // sendHandoverCommand sends S1AP Handover Command to the source eNB.
-func (s *Server) sendHandoverCommand(srcAddr string, mmeUEID, srcENBUEID uint32, tgtToSrc []byte) {
+// E-RABs the target did not admit go in E-RABtoReleaseListHOCmd (TS 36.413
+// §9.1.5.2) so the source eNB stops serving them.
+func (s *Server) sendHandoverCommand(srcAddr string, mmeUEID, srcENBUEID uint32, tgtToSrc []byte, notAdmitted []uint8) {
 	ieList := []pdu.ProtocolIE{
 		{ID: pdu.IEMMEUES1APID, Criticality: aper.CriticalityReject, Value: ies.EncodeMMEUEApID(mmeUEID)},
 		{ID: pdu.IEENBS1APID, Criticality: aper.CriticalityReject, Value: ies.EncodeENBUEApID(srcENBUEID)},
 		{ID: pdu.IEHandoverType, Criticality: aper.CriticalityReject, Value: ies.EncodeHandoverType(0)},
-		{ID: pdu.IETargetToSourceTransparentContainer, Criticality: aper.CriticalityReject, Value: tgtToSrc},
 	}
+	if len(notAdmitted) > 0 {
+		items := make([]ERABReleaseItem, 0, len(notAdmitted))
+		for _, ebi := range notAdmitted {
+			items = append(items, ERABReleaseItem{EBI: ebi, CauseGroup: ies.CauseGroupRadioNetwork, Cause: ies.CauseRadioNetworkUnspecified})
+		}
+		ieList = append(ieList, pdu.ProtocolIE{ID: pdu.IEERABtoReleaseListHOCmd, Criticality: aper.CriticalityIgnore, Value: encodeERABReleaseList(items)})
+	}
+	ieList = append(ieList, []pdu.ProtocolIE{
+		{ID: pdu.IETargetToSourceTransparentContainer, Criticality: aper.CriticalityReject, Value: tgtToSrc},
+	}...)
 	msg := pdu.BuildSuccessfulOutcome(pdu.ProcHandoverPreparation, aper.CriticalityReject, ieList)
 	s.sendToAddr(srcAddr, msg)
 	metrics.S1APMessagesTotal.WithLabelValues("HandoverCommand", "outbound", "sent").Inc()

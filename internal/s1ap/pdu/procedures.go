@@ -167,6 +167,7 @@ const (
 	IEERABToBeSetupItemHOReq             uint16 = 27  // HandoverRequest: E-RAB item
 	IEERABAdmittedList                   uint16 = 18  // HandoverRequestAck: admitted list
 	IEERABAdmittedItem                   uint16 = 20  // HandoverRequestAck: admitted item
+	IEERABtoReleaseListHOCmd             uint16 = 13  // HandoverCommand: E-RABs not admitted by target
 	IETargetToSourceTransparentContainer uint16 = 123 // HandoverRequestAck/Command: RRC container
 	IESourceToTargetTransparentContainer uint16 = 104 // HandoverRequired/Request: RRC container
 )

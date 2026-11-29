@@ -2,6 +2,7 @@ package s1ap
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"net"
 	"testing"
@@ -217,41 +218,123 @@ func waitMsg(ch chan []byte, timeout time.Duration) ([]byte, bool) {
 
 func decodeHandoverRequestERABItem(t *testing.T, data []byte) normalizedERABSetupItem {
 	t.Helper()
-	itemBytes := firstERABItemValue(data)
-	if len(itemBytes) == 0 {
-		t.Fatal("decoded HO E-RAB item is empty")
+	items := decodeHandoverRequestERABList(t, data)
+	if len(items) == 0 {
+		t.Fatal("decoded HO E-RAB list is empty")
 	}
-	r := aper.NewBitReader(itemBytes)
-	if _, err := r.ReadBit(); err != nil {
-		t.Fatalf("decode HO extension bit: %v", err)
-	}
-	if _, err := r.ReadBit(); err != nil {
-		t.Fatalf("decode HO data forwarding presence: %v", err)
-	}
-	if _, err := r.ReadBit(); err != nil {
-		t.Fatalf("decode HO IE extension presence: %v", err)
-	}
-	ebi, err := aper.DecodeConstrainedWholeNumber(r, 0, 15)
+	return items[0]
+}
+
+// decodeHandoverRequestERABList decodes an E-RABToBeSetupListHOReq following
+// TS 36.413 §9.1.5.4: per item, e-RAB-ID, transportLayerAddress, gTP-TEID,
+// then E-RABLevelQoSParameters; only iE-Extensions is optional.
+func decodeHandoverRequestERABList(t *testing.T, data []byte) []normalizedERABSetupItem {
+	t.Helper()
+	r := aper.NewBitReader(data)
+	count, err := aper.DecodeConstrainedWholeNumber(r, 1, 256)
 	if err != nil {
-		t.Fatalf("decode HO E-RAB ID: %v", err)
+		t.Fatalf("decode HO E-RAB list count: %v", err)
 	}
-	if ext, err := r.ReadBit(); err != nil || ext != 0 {
-		t.Fatalf("decode HO QoS extension got %d err=%v, want 0 nil", ext, err)
+	r.AlignToByte()
+	out := make([]normalizedERABSetupItem, 0, int(count))
+	for i := 0; i < int(count); i++ {
+		id, err := aper.DecodeConstrainedWholeNumber(r, 0, 65535)
+		if err != nil {
+			t.Fatalf("item %d IE ID: %v", i, err)
+		}
+		crit, err := aper.DecodeCriticality(r)
+		if err != nil {
+			t.Fatalf("item %d criticality: %v", i, err)
+		}
+		body, err := aper.ReadOpenType(r)
+		if err != nil {
+			t.Fatalf("item %d open type: %v", i, err)
+		}
+		item := decodeHOReqERABItemBody(t, body)
+		item.SingleContainerIEID = uint16(id)
+		item.SingleContainerCriticality = crit
+		out = append(out, item)
 	}
-	if _, err := r.ReadBit(); err != nil {
-		t.Fatalf("decode HO GBR presence: %v", err)
+	if r.Remaining() >= 8 {
+		t.Fatalf("HO E-RAB list has %d trailing bits", r.Remaining())
 	}
-	if ieExt, err := r.ReadBit(); err != nil || ieExt != 0 {
-		t.Fatalf("decode HO QoS IE extensions got %d err=%v, want 0 nil", ieExt, err)
+	return out
+}
+
+func decodeHOReqERABItemBody(t *testing.T, body []byte) normalizedERABSetupItem {
+	t.Helper()
+	r := aper.NewBitReader(body)
+	readBit := func(what string) uint8 {
+		t.Helper()
+		b, err := r.ReadBit()
+		if err != nil {
+			t.Fatalf("decode %s: %v", what, err)
+		}
+		return b
 	}
-	qci, err := aper.DecodeConstrainedWholeNumber(r, 0, 255)
+	readInt := func(what string, lo, hi int64) int64 {
+		t.Helper()
+		v, err := aper.DecodeConstrainedWholeNumber(r, lo, hi)
+		if err != nil {
+			t.Fatalf("decode %s: %v", what, err)
+		}
+		return v
+	}
+	if readBit("item extension") != 0 {
+		t.Fatal("item extension bit set")
+	}
+	if readBit("item iE-Extensions presence") != 0 {
+		t.Fatal("item iE-Extensions unexpectedly present")
+	}
+	if readBit("E-RAB-ID extension") != 0 {
+		t.Fatal("E-RAB-ID extension bit set")
+	}
+	var out normalizedERABSetupItem
+	out.EBI = uint8(readInt("E-RAB-ID", 0, 15))
+	if readBit("transport address extension") != 0 {
+		t.Fatal("transport address extension bit set")
+	}
+	out.TransportAddressBits = int(readInt("transport address length", 1, 160))
+	r.AlignToByte()
+	addr, err := r.ReadOctets((out.TransportAddressBits + 7) / 8)
 	if err != nil {
-		t.Fatalf("decode HO QCI: %v", err)
+		t.Fatalf("decode transport address: %v", err)
 	}
-	return normalizedERABSetupItem{
-		EBI: uint8(ebi),
-		QCI: uint8(qci),
+	if len(addr) >= 4 {
+		out.SGWS1UIPv4 = net.IP(addr[:4]).String()
 	}
+	teid, err := r.ReadOctets(4)
+	if err != nil {
+		t.Fatalf("decode GTP-TEID: %v", err)
+	}
+	out.SGWS1UTEID = binary.BigEndian.Uint32(teid)
+	if readBit("QoS extension") != 0 {
+		t.Fatal("QoS extension bit set")
+	}
+	out.GBRQosInformationPresent = readBit("GBR presence") == 1
+	if readBit("QoS iE-Extensions presence") != 0 {
+		t.Fatal("QoS iE-Extensions unexpectedly present")
+	}
+	out.QCI = uint8(readInt("QCI", 0, 255))
+	if readBit("ARP extension") != 0 || readBit("ARP iE-Extensions presence") != 0 {
+		t.Fatal("unexpected ARP extension bits")
+	}
+	out.ARPPriority = uint8(readInt("ARP priority", 0, 15))
+	out.PreemptionCapability = readInt("pre-emption capability", 0, 1) == 1
+	out.PreemptionVulnerability = readInt("pre-emption vulnerability", 0, 1) == 1
+	if out.GBRQosInformationPresent {
+		if readBit("GBR extension") != 0 || readBit("GBR iE-Extensions presence") != 0 {
+			t.Fatal("unexpected GBR extension bits")
+		}
+		out.MaxBitrateDL = uint64(readInt("MBR DL", 0, 10000000000))
+		out.MaxBitrateUL = uint64(readInt("MBR UL", 0, 10000000000))
+		out.GuaranteedBitrateDL = uint64(readInt("GBR DL", 0, 10000000000))
+		out.GuaranteedBitrateUL = uint64(readInt("GBR UL", 0, 10000000000))
+	}
+	if r.Remaining() >= 8 {
+		t.Fatalf("HO E-RAB item has %d trailing bits", r.Remaining())
+	}
+	return out
 }
 
 // ── Unit tests: decode helpers ────────────────────────────────────────────────
