@@ -184,12 +184,6 @@ func (s *Server) handleServiceRequest(
 			zap.String("new_remote", enbAddr),
 			zap.Uint64("old_binding_generation", bindingGeneration))
 	}
-	if defaultEBI == 0 || sgwUTEID == 0 {
-		log.Warn("s1ap: ServiceRequest: no active bearer")
-		reject(emm.CauseNoEPSBearerContextActivated)
-		return
-	}
-
 	// Verify short MAC.
 	ok, macDetails := emm.VerifyShortMACDetailed(nasPDU, intAlg, knasInt, ulCount)
 	var reconstructedCount uint32
@@ -221,6 +215,10 @@ func (s *Server) handleServiceRequest(
 		zap.String("nas_hex_used_for_mac", serviceRequestMACInputHex(macDetails)),
 		zap.String("computed_short_mac_hex", serviceRequestComputedShortMACHex(macDetails)),
 		zap.String("expected_short_mac_hex", serviceRequestExpectedShortMACHex(macDetails)))
+	if defaultEBI == 0 || sgwUTEID == 0 {
+		s.rejectAndDetachWithoutUserPlane(realUE, "ServiceRequest", func() { reject(emm.CauseImplicitlyDetached) }, log)
+		return
+	}
 	// Short-MAC verification binds this return to the retained EPS context; a
 	// bare Initial UE Message must never cancel implicit detach.
 	s.refreshReachability(realUE, "service-request-short-mac")
@@ -334,6 +332,10 @@ func (s *Server) handleServiceRequest(
 	if resumeErr != nil {
 		log.Warn("s1ap: Service Request rejected due to incomplete retained bearer policy", zap.Error(resumeErr))
 		s.rejectServiceAndReleaseToIdle(realUE, tempUE, enbAddr, enbUEID, "ServiceRequest", log)
+		return
+	}
+	if len(resumeBearers) == 0 {
+		s.rejectResumeWithoutBearers(realUE, enbAddr, enbUEID, "ServiceRequest", log)
 		return
 	}
 
@@ -492,8 +494,13 @@ func (s *Server) handleInitialUEExtendedServiceRequest(
 		return
 	}
 	if defaultEBI == 0 || sgwUTEID == 0 {
-		log.Warn("s1ap: Extended Service Request: no active bearer")
-		reject(emm.CauseNoEPSBearerContextActivated)
+		if !verifyInitialNASIntegrity(realUE, nasPDU) {
+			// Not shown to come from the UE: no state change.
+			log.Warn("s1ap: Extended Service Request: no active bearer")
+			reject(emm.CauseNoEPSBearerContextActivated)
+			return
+		}
+		s.rejectAndDetachWithoutUserPlane(realUE, "ExtendedServiceRequest", func() { reject(emm.CauseImplicitlyDetached) }, log)
 		return
 	}
 
@@ -562,6 +569,10 @@ func (s *Server) resumeIdleUEFromInitialUE(
 	if resumeErr != nil {
 		log.Warn("s1ap: resume rejected due to incomplete retained bearer policy", zap.Error(resumeErr))
 		s.rejectServiceAndReleaseToIdle(realUE, tempUE, enbAddr, enbUEID, "ExtendedServiceRequest", log)
+		return
+	}
+	if len(resumeBearers) == 0 {
+		s.rejectResumeWithoutBearers(realUE, enbAddr, enbUEID, "ExtendedServiceRequest", log)
 		return
 	}
 

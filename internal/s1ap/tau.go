@@ -194,6 +194,18 @@ func (s *Server) handleIdleTAUMessage(tempUE *uecontext.Context, tai *ies.TAI, n
 		ue.Unlock()
 	}
 
+	// A context without a user plane (typically recovered after an MME
+	// restart, which keeps no S-GW tunnel) cannot serve the UE. Accepting
+	// the TAU would leave it unable to resume; #10 makes it re-attach.
+	if protected && !resumePending && !hasUserPlaneToResume(ue) {
+		s.rejectAndDetachWithoutUserPlane(ue, "TAU", func() {
+			s.sendTAUReject(tempMmeUEID, emm.CauseImplicitlyDetached)
+			s.releaseRejectedUE(tempUE, ies.CauseNASNormalRelease)
+			metrics.NASProceduresTotal.WithLabelValues("TAU", "reject").Inc()
+		}, log)
+		return
+	}
+
 	if resumePending {
 		s.ueManager.Remove(tempUE)
 
