@@ -1042,12 +1042,20 @@ func (s *Server) HandleDSRResult(mmeUEID uint32, linkedEBI uint8, err error) {
 		// DSR is recorded and that PDN is completed locally; the overall
 		// cleanup deadline remains the safety net for missing responses.
 		if ue, ok := s.ueManager.GetByMMEID(mmeUEID); ok {
-			metrics.ImplicitDetachCleanupFailuresTotal.Inc()
 			ue.Lock()
 			terminal := ue.ImplicitDetachCleanupStarted
+			pdnDisconnect := false
+			if pdn := findPDNByLinkedEBILocked(ue, linkedEBI); pdn != nil && pdn.DisconnectRequested {
+				pdnDisconnect = true
+			}
 			ue.Unlock()
-			if terminal && s.cleanupDisconnectedPDN(mmeUEID, linkedEBI, "s11-delete-session-failed") {
-				if s.detachedUEDeleteSessionsComplete(mmeUEID) {
+			if terminal {
+				metrics.ImplicitDetachCleanupFailuresTotal.Inc()
+			}
+			// A PDN disconnection whose session the S-GW will not delete
+			// (e.g. Context Not Found) is completed locally as well.
+			if (terminal || pdnDisconnect) && s.cleanupDisconnectedPDN(mmeUEID, linkedEBI, "s11-delete-session-failed") {
+				if terminal && s.detachedUEDeleteSessionsComplete(mmeUEID) {
 					s.cleanupDetachedUE(mmeUEID, "implicit-detach-dsr-failed")
 				}
 			}

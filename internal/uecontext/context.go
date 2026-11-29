@@ -559,22 +559,25 @@ type PDNContext struct {
 	InitialERABAggregationGeneration uint64
 	// ActivationNAS and the T3485 fields retain the exact network-initiated
 	// activation PDU until the UE accepts, rejects, or the procedure aborts.
-	ActivationNAS              []byte
-	ActivationPlainNAS         []byte
-	ActivationRetryCount       uint8
-	ActivationTimerGeneration  uint64
-	ActivationTimerActive      bool
-	ActivationTimedOut         bool
-	NASAccepted                bool
-	ERABEstablished            bool
-	ModifyBearerSent           bool
-	ModifyBearerAccepted       bool
-	ModifyBearerFailed         bool
-	ModifyBearerDeferred       bool
-	ModifyBearerFallbackSent   bool
-	ModifyBearerRetryAttempts  uint8
-	DisconnectRequested        bool
-	DisconnectNASAccepted      bool
+	ActivationNAS             []byte
+	ActivationPlainNAS        []byte
+	ActivationRetryCount      uint8
+	ActivationTimerGeneration uint64
+	ActivationTimerActive     bool
+	ActivationTimedOut        bool
+	NASAccepted               bool
+	ERABEstablished           bool
+	ModifyBearerSent          bool
+	ModifyBearerAccepted      bool
+	ModifyBearerFailed        bool
+	ModifyBearerDeferred      bool
+	ModifyBearerFallbackSent  bool
+	ModifyBearerRetryAttempts uint8
+	DisconnectRequested       bool
+	DisconnectNASAccepted     bool
+	// DisconnectByNetwork marks an MME-requested PDN disconnection: the
+	// session is deleted without waiting for the UE's Deactivate Accept.
+	DisconnectByNetwork        bool
 	State                      string
 	SessionCreatedAt           time.Time
 	LastSuccessfulS11Procedure string

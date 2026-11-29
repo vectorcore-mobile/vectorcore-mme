@@ -704,6 +704,14 @@ func (s *Server) handlePDNDisconnectBearerResponse(ue *uecontext.Context, resp *
 		if resp.ProcedureTransactionID != 0 && pdn.DisconnectPTI != resp.ProcedureTransactionID {
 			continue
 		}
+		if pdn.DisconnectByNetwork {
+			// Cleanup already runs without waiting for the UE.
+			apn := pdn.APN
+			ue.Unlock()
+			log.Info("s1ap: Deactivate EPS Bearer Context Accept for network PDN disconnection",
+				zap.String("apn", apn), zap.Uint8("default_ebi", resp.EPSBearerID))
+			return true
+		}
 		pdn.DisconnectNASAccepted = true
 		pdn.State = "pdn-disconnect-deactivate-accepted"
 		matched = pdn
@@ -1014,12 +1022,18 @@ func (s *Server) advancePDNDisconnectCleanup(ue *uecontext.Context, linkedEBI ui
 	linkedDedicated := collectLinkedDedicatedBearersLocked(ue, linkedEBI)
 	mmeUEID := ue.MMEUES1APID
 	txID := fmt.Sprintf("pdn-disc-%d-%d", mmeUEID, linkedEBI)
-	if len(linkedDedicated) == 0 {
-		ue.Unlock()
-		s.sendDeleteSessionForPDN(ue, linkedEBI, log)
-		return
+	// The default bearer's E-RAB is released with its dedicated bearers'
+	// (TS 23.401 §5.10.3); otherwise the eNB keeps a radio bearer for it.
+	releaseEBIs := make([]uint8, 0, len(linkedDedicated)+1)
+	if pdn.ERABEstablished {
+		releaseEBIs = append(releaseEBIs, linkedEBI)
 	}
-	if !hasActiveS1BindingLocked(ue) {
+	for _, ebi := range linkedDedicated {
+		if b := ue.DedicatedBearers[ebi]; b != nil && (b.ERABEstablished || b.ENBS1UTEID != 0) {
+			releaseEBIs = append(releaseEBIs, ebi)
+		}
+	}
+	if len(releaseEBIs) == 0 || !hasActiveS1BindingLocked(ue) {
 		for _, ebi := range linkedDedicated {
 			delete(ue.DedicatedBearers, ebi)
 		}
@@ -1027,8 +1041,8 @@ func (s *Server) advancePDNDisconnectCleanup(ue *uecontext.Context, linkedEBI ui
 		s.sendDeleteSessionForPDN(ue, linkedEBI, log)
 		return
 	}
-	items := make([]ERABReleaseItem, 0, len(linkedDedicated))
-	for _, ebi := range linkedDedicated {
+	items := make([]ERABReleaseItem, 0, len(releaseEBIs))
+	for _, ebi := range releaseEBIs {
 		items = append(items, ERABReleaseItem{
 			EBI:        ebi,
 			CauseGroup: ies.CauseGroupNAS,
@@ -1053,6 +1067,7 @@ func (s *Server) advancePDNDisconnectCleanup(ue *uecontext.Context, linkedEBI ui
 	log.Info("s1ap: PDN disconnect E-RAB Release Request sent",
 		zap.Uint32("mme_ue_id", mmeUEID),
 		zap.Uint8("linked_ebi", linkedEBI),
+		zap.Uint8s("erab_ids", releaseEBIs),
 		zap.Uint8s("dedicated_ebis", linkedDedicated))
 }
 

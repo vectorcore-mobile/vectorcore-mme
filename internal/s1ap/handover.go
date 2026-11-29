@@ -617,7 +617,6 @@ func (s *Server) handleHandoverNotify(remoteAddr string, p *pdu.PDU, ieList []pd
 	ue.ENBGlobalID = tgtAddr
 	applyPathSwitchBearersLocked(ue, switched)
 	markHONotAdmittedBearersLocked(ue, notAdmitted)
-	deleteCmds, notDeleted := s.deleteBearerCommandsLocked(ue, notAdmitted, "s1_ho_not_admitted")
 	ue.HOState = uecontext.HOStateNone
 	ue.HOSrcENBAddr = ""
 	ue.HOSrcENBS1APID = 0
@@ -644,13 +643,8 @@ func (s *Server) handleHandoverNotify(remoteAddr string, p *pdu.PDU, ieList []pd
 	}
 	log = log.With(zap.Uint8s("switched_erab_ids", switchedEBIs), zap.Int("session_count", len(mbrReqs)))
 	if len(notAdmitted) > 0 {
-		log.Warn("s1ap: HandoverNotify: E-RABs not admitted by target; deactivating dedicated bearers",
-			zap.Uint8s("not_admitted_erab_ids", notAdmitted),
-			zap.Int("delete_bearer_commands", len(deleteCmds)))
-	}
-	if len(notDeleted) > 0 {
-		log.Warn("s1ap: HandoverNotify: not-admitted E-RABs left without a radio bearer (default bearer, unknown or no S11 session)",
-			zap.Uint8s("erab_ids", notDeleted))
+		log.Warn("s1ap: HandoverNotify: E-RABs not admitted by target; releasing them after the path switch",
+			zap.Uint8s("not_admitted_erab_ids", notAdmitted))
 	}
 	if len(unresolved) > 0 {
 		log.Warn("s1ap: HandoverNotify: no S11 session for admitted E-RABs; downlink not switched",
@@ -663,7 +657,7 @@ func (s *Server) handleHandoverNotify(remoteAddr string, p *pdu.PDU, ieList []pd
 	// forwarded until then.
 	s.sendSessionMBRs(mmeUEID, "honotify", mbrReqs, hoNotifyMBRTimeout, func(results []sessionMBRResult) {
 		s.finishHandoverNotify(ue, mmeUEID, srcAddr, srcENBUEID, results, len(unresolved), log)
-		s.sendDeleteBearerCommands(deleteCmds, log)
+		s.releaseHandoverUnservedBearers(ue, mmeUEID, notAdmitted, unresolved, results, log)
 	})
 }
 
@@ -705,6 +699,29 @@ func (s *Server) finishHandoverNotify(ue *uecontext.Context, mmeUEID uint32, src
 	if current, ok := s.ueManager.GetByMMEID(mmeUEID); ok && current == ue {
 		s.persistUERecoverySnapshot(ue, models.RecoveryStateActiveSnapshot, "ESTABLISHED")
 	}
+}
+
+// releaseHandoverUnservedBearers tears down what the handover could not
+// serve: bearers the target did not admit, and every bearer of a session the
+// S-GW did not switch (failed Modify Bearer, or no S11 session). The source
+// eNB has been released by now, so those bearers carry no traffic.
+func (s *Server) releaseHandoverUnservedBearers(ue *uecontext.Context, mmeUEID uint32, notAdmitted, unresolved []uint8, results []sessionMBRResult, log *zap.Logger) {
+	if current, ok := s.ueManager.GetByMMEID(mmeUEID); !ok || current != ue {
+		return
+	}
+	ebis := append(append([]uint8(nil), notAdmitted...), unresolved...)
+	for _, r := range results {
+		if r.Err != nil {
+			ebis = append(ebis, r.EBIs...)
+		}
+	}
+	if len(ebis) == 0 {
+		return
+	}
+	ue.Lock()
+	plan := s.planUnservedBearersLocked(ue, ebis, "s1_ho_unserved")
+	ue.Unlock()
+	s.executeUnservedBearerPlan(ue, plan, "s1_ho_unserved", log)
 }
 
 // handoverNotifyBearersLocked returns the admitted E-RABs with their target

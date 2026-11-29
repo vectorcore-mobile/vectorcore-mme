@@ -187,7 +187,21 @@ func (s *Server) finishPathSwitch(ue *uecontext.Context, remoteAddr string, mmeU
 	}
 	ue.ENBS1APID = enbUEID
 	ue.ENBGlobalID = remoteAddr
+	// Established bearers the target eNB left out of the switched list have
+	// no radio bearer there (TS 23.401 §5.5.1.1.2): they are released below.
+	switchedSet := make(map[uint8]bool, len(uplinkBearers))
+	for _, b := range uplinkBearers {
+		switchedSet[b.EBI] = true
+	}
+	var omitted []uint8
+	for ebi := range establishedERABsLocked(ue) {
+		if !switchedSet[ebi] {
+			omitted = append(omitted, ebi)
+		}
+	}
 	applyPathSwitchBearersLocked(ue, uplinkBearers)
+	markHONotAdmittedBearersLocked(ue, omitted)
+	unserved := s.planUnservedBearersLocked(ue, omitted, "x2_path_switch_omitted")
 	ue.SetECMState(emm.ECMConnected)
 
 	// Pre-compute next NH for the subsequent handover (TS 33.401 §A.4).
@@ -213,6 +227,11 @@ func (s *Server) finishPathSwitch(ue *uecontext.Context, remoteAddr string, mmeU
 
 	secCtxValue := encodeSecurityContextIE(ackNH, ackNCC)
 	s.sendPathSwitchAck(remoteAddr, mmeUEID, enbUEID, secCtxValue, accessRestriction, servingTAI)
+	if len(omitted) > 0 {
+		log.Warn("s1ap: PathSwitch: E-RABs not switched by the target eNB; releasing them",
+			zap.Uint8s("erab_ids", omitted))
+	}
+	s.executeUnservedBearerPlan(ue, unserved, "x2_path_switch_omitted", log)
 
 	s.persistUERecoverySnapshot(ue, models.RecoveryStateActiveSnapshot, "ESTABLISHED")
 }
@@ -228,22 +247,7 @@ func pathSwitchSessionMBRs(ue *uecontext.Context, requested []pathSwitchBearer) 
 		return nil, fmt.Errorf("path switch E-RAB: empty bearer list")
 	}
 
-	known := make(map[uint8]struct{}, len(ue.PDNs)+len(ue.DedicatedBearers)+1)
-	for _, pdn := range ue.PDNs {
-		if pdn == nil || pdn.DefaultEBI == 0 || !pdn.ERABEstablished || pdn.ModifyBearerFailed {
-			continue
-		}
-		known[pdn.DefaultEBI] = struct{}{}
-	}
-	if ue.DefaultEBI != 0 && ue.SGWU_TEID != 0 && len(ue.SGWU_IP) != 0 {
-		known[ue.DefaultEBI] = struct{}{}
-	}
-	for _, bearer := range ue.DedicatedBearers {
-		if bearer == nil || bearer.AssignedEBI == 0 || !bearer.ERABEstablished || bearer.SGWS1UTEID == 0 || len(bearer.SGWS1UIP) == 0 {
-			continue
-		}
-		known[bearer.AssignedEBI] = struct{}{}
-	}
+	known := establishedERABsLocked(ue)
 
 	seen := make(map[uint8]struct{}, len(requested))
 	for _, bearer := range requested {
@@ -258,11 +262,48 @@ func pathSwitchSessionMBRs(ue *uecontext.Context, requested []pathSwitchBearer) 
 		}
 		seen[bearer.EBI] = struct{}{}
 	}
+	// TS 23.401 §5.5.1.1.2: if no default bearer was switched, the Path
+	// Switch Request fails.
+	switchedDefault := false
+	for ebi := range seen {
+		if known[ebi] {
+			switchedDefault = true
+			break
+		}
+	}
+	if !switchedDefault {
+		return nil, fmt.Errorf("path switch E-RAB: no default bearer switched")
+	}
 	reqs, unresolved := groupBearersBySessionLocked(ue, requested)
 	if len(unresolved) > 0 {
 		return nil, fmt.Errorf("path switch E-RAB: no S11 session for EBI %d", unresolved[0])
 	}
 	return reqs, nil
+}
+
+// establishedERABsLocked returns the UE's bearers with an established E-RAB
+// and an S-GW S1-U endpoint, mapped to true for default bearers and false
+// for dedicated bearers.
+func establishedERABsLocked(ue *uecontext.Context) map[uint8]bool {
+	known := make(map[uint8]bool, len(ue.PDNs)+len(ue.DedicatedBearers)+1)
+	for _, pdn := range ue.PDNs {
+		if pdn == nil || pdn.DefaultEBI == 0 || !pdn.ERABEstablished || pdn.ModifyBearerFailed {
+			continue
+		}
+		known[pdn.DefaultEBI] = true
+	}
+	if ue.DefaultEBI != 0 && ue.SGWU_TEID != 0 && len(ue.SGWU_IP) != 0 {
+		known[ue.DefaultEBI] = true
+	}
+	for _, bearer := range ue.DedicatedBearers {
+		if bearer == nil || bearer.AssignedEBI == 0 || !bearer.ERABEstablished || bearer.SGWS1UTEID == 0 || len(bearer.SGWS1UIP) == 0 {
+			continue
+		}
+		if _, isDefault := known[bearer.AssignedEBI]; !isDefault {
+			known[bearer.AssignedEBI] = false
+		}
+	}
+	return known
 }
 
 // groupBearersBySessionLocked builds one Modify Bearer Request per owning S-GW

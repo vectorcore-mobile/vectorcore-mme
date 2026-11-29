@@ -87,13 +87,17 @@ func nextNASType(t *testing.T, ch chan []byte) uint8 {
 		if len(nasPDU) < 2 {
 			t.Fatalf("short NAS PDU %x", nasPDU)
 		}
-		if nasPDU[0]>>4 != 0 { // security protected: 6-octet header, then the plain message
-			if len(nasPDU) < 8 {
-				t.Fatalf("short protected NAS PDU %x", nasPDU)
-			}
-			return nasPDU[7]
+		plain := nasPDU
+		if nasPDU[0]&0x0F == emm.PDEPSMobilityMgmt && nasPDU[0]>>4 != 0 {
+			plain = nasPDU[6:] // security protected: 6-octet header, then the plain message
 		}
-		return nasPDU[1]
+		if len(plain) >= 3 && plain[0]&0x0F == 0x02 { // ESM: EBI|PD, PTI, message type
+			return plain[2]
+		}
+		if len(plain) < 2 {
+			t.Fatalf("short NAS PDU %x", nasPDU)
+		}
+		return plain[1]
 	case <-time.After(300 * time.Millisecond):
 		t.Fatal("no downlink NAS")
 	}

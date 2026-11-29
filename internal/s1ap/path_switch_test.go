@@ -28,8 +28,9 @@ type mbrMockS11 struct {
 	// onMBR, when set, is called after a successful SendMBR so a test can
 	// deliver the Modify Bearer Response.
 	onMBR func(mmeUEID uint32, req *gtpv2.ModifyBearerRequest)
-	// dbCmds records Delete Bearer Commands.
-	dbCmds []*gtpv2.DeleteBearerCommand
+	// dbCmds records Delete Bearer Commands, dsrReqs Delete Session Requests.
+	dbCmds  []*gtpv2.DeleteBearerCommand
+	dsrReqs []*gtpv2.DeleteSessionRequest
 }
 
 func (m *mbrMockS11) SendDeleteBearerCommand(cmd *gtpv2.DeleteBearerCommand) (uint32, error) {
@@ -46,7 +47,18 @@ func (m *mbrMockS11) deleteBearerCommands() []*gtpv2.DeleteBearerCommand {
 }
 
 func (m *mbrMockS11) SendCSR(_ uint32, _ *gtpv2.CreateSessionRequest) error { return nil }
-func (m *mbrMockS11) SendDSR(_ uint32, _ *gtpv2.DeleteSessionRequest) error { return nil }
+func (m *mbrMockS11) SendDSR(_ uint32, req *gtpv2.DeleteSessionRequest) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.dsrReqs = append(m.dsrReqs, req)
+	return nil
+}
+
+func (m *mbrMockS11) deleteSessionRequests() []*gtpv2.DeleteSessionRequest {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]*gtpv2.DeleteSessionRequest(nil), m.dsrReqs...)
+}
 func (m *mbrMockS11) SendMBR(mmeUEID uint32, req *gtpv2.ModifyBearerRequest) error {
 	m.mu.Lock()
 	m.mbrCalls = append(m.mbrCalls, mmeUEID)

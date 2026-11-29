@@ -68,18 +68,36 @@ func TestHandoverNotify_AllAdmittedSendsNoDeleteBearerCommand(t *testing.T) {
 	}
 }
 
-func TestHandoverNotify_NotAdmittedDefaultBearerNotCommanded(t *testing.T) {
-	// Only the primary PDN is admitted: the IMS default bearer cannot go in a
-	// Delete Bearer Command (dedicated bearers only); its voice bearer can.
+func TestHandoverNotify_NotAdmittedSecondaryDefaultDisconnectsPDN(t *testing.T) {
+	// Only the primary PDN is admitted. The IMS default bearer cannot go in a
+	// Delete Bearer Command, so the IMS PDN connection is released instead,
+	// taking its voice bearer with it.
 	srv, captured, srcCh, ue := prepareMultiBearerHO(t, admittedTestItem{ebi: 5, teid: 0xBEEF0005})
 	mock := notifyAndSwitch(t, srv, captured, srcCh, ue, 1)
 
-	cmds := mock.deleteBearerCommands()
-	if len(cmds) != 1 {
-		t.Fatalf("Delete Bearer Commands = %d, want 1", len(cmds))
+	if n := len(mock.deleteBearerCommands()); n != 0 {
+		t.Fatalf("Delete Bearer Commands = %d, want 0 (bearer released with its PDN)", n)
 	}
-	if got := cmds[0].EBIs(); len(got) != 1 || got[0] != 7 {
-		t.Fatalf("command EBIs = %v, want [7] (no default bearer)", got)
+	waitFor(t, "IMS Delete Session Request", func() bool { return len(mock.deleteSessionRequests()) == 1 })
+	dsr := mock.deleteSessionRequests()[0]
+	if dsr.SGWC_TEID != mbIMSS11TEID || dsr.EBI != 6 {
+		t.Fatalf("Delete Session Request TEID %#x EBI %d, want IMS session %#x EBI 6", dsr.SGWC_TEID, dsr.EBI, mbIMSS11TEID)
+	}
+	ue.Lock()
+	ims := ue.PDNs["ims"]
+	if ims == nil || !ims.DisconnectByNetwork || ims.State != "pdn-disconnect-delete-session-pending" {
+		t.Fatalf("IMS PDN = %+v, want network disconnection awaiting DSRsp", ims)
+	}
+	ue.Unlock()
+
+	srv.HandleDSRResult(ue.MMEUES1APID, 6, nil)
+	ue.Lock()
+	defer ue.Unlock()
+	if ue.PDNs["ims"] != nil || ue.DedicatedBearers[7] != nil {
+		t.Fatalf("IMS PDN or voice bearer kept after DSRsp: pdn=%v voice=%v", ue.PDNs["ims"], ue.DedicatedBearers[7])
+	}
+	if ue.PDNs["internet"] == nil {
+		t.Fatal("primary PDN removed")
 	}
 }
 
