@@ -1,3 +1,6 @@
+// Replay-cache design (hash of IMSI + RP-DATA, 120 s TTL) adapted from the
+// Lodestar Networks fork of VectorCore MME (Apache-2.0).
+
 package s1ap
 
 import (

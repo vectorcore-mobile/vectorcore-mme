@@ -1,3 +1,6 @@
+// Synch-failure resynchronisation flow and naming adapted from the Lodestar
+// Networks fork of VectorCore MME (Apache-2.0).
+
 package s1ap
 
 import (
