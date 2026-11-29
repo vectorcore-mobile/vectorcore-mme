@@ -19,10 +19,10 @@ func milenageAuth(K, OPC, RAND []byte) (res, ck, ik, ak []byte, err error) {
 	}
 
 	// Constants per TS 35.206 §2.3
-	c2 := make16(1)  // c2[15] = 1
-	c3 := make16(2)  // c3[15] = 2
-	c4 := make16(4)  // c4[15] = 4
-	c5 := make16(8)  // c5[15] = 8
+	c2 := make16(1) // c2[15] = 1
+	c3 := make16(2) // c3[15] = 2
+	c4 := make16(4) // c4[15] = 4
+	c5 := make16(8) // c5[15] = 8
 
 	// f2: XRES = E_K(rot(TEMP XOR OPC, 0) XOR c2) XOR OPC, bytes [8..15]
 	t2 := xor16(xor16(TEMP, OPC), c2) // r2=0, no rotation

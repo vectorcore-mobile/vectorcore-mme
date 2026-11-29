@@ -12,13 +12,13 @@ func TestConstrainedInteger(t *testing.T) {
 	cases := []struct {
 		v, lb, ub int64
 	}{
-		{0, 0, 0},        // single value, 0 bits
-		{1, 0, 1},        // 1 bit
-		{3, 0, 3},        // 2 bits
-		{255, 0, 255},    // 8-bit aligned (range=256)
-		{127, 0, 127},    // 7-bit field (range=128)
-		{0, 0, 255},      // min of 8-bit aligned
-		{100, 0, 65535},  // 16-bit aligned
+		{0, 0, 0},       // single value, 0 bits
+		{1, 0, 1},       // 1 bit
+		{3, 0, 3},       // 2 bits
+		{255, 0, 255},   // 8-bit aligned (range=256)
+		{127, 0, 127},   // 7-bit field (range=128)
+		{0, 0, 255},     // min of 8-bit aligned
+		{100, 0, 65535}, // 16-bit aligned
 		{65535, 0, 65535},
 		{7, 0, 65535},
 	}
@@ -100,11 +100,11 @@ func TestOpenType(t *testing.T) {
 
 func TestOctetString(t *testing.T) {
 	cases := []struct {
-		data       []byte
+		data           []byte
 		minLen, maxLen int
 	}{
-		{[]byte{0xDE, 0xAD}, 2, 2},   // fixed
-		{[]byte{0xBE, 0xEF}, 0, 10},  // constrained variable
+		{[]byte{0xDE, 0xAD}, 2, 2},  // fixed
+		{[]byte{0xBE, 0xEF}, 0, 10}, // constrained variable
 		{[]byte{}, 0, 100},
 		{make([]byte, 50), 0, 100},
 	}

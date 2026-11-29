@@ -425,7 +425,7 @@ type S6aULRConfig struct {
 // instance owns its own database file; there is no shared/networked mode
 // (inter-MME context transfer is handled by S10, not a shared store).
 type DatabaseConfig struct {
-	Mode            string `yaml:"mode"` // memory | persistent
+	Mode            string `yaml:"mode"`     // memory | persistent
 	Database        string `yaml:"database"` // SQLite file path
 	MaxOpenConns    int    `yaml:"pool_size"`
 	MaxIdleConns    int    `yaml:"pool_idle"`

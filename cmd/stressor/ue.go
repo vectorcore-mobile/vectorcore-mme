@@ -253,8 +253,8 @@ func (ue *UE) recvInitialContextSetup() error {
 func buildAttachRequest(imsi string) []byte {
 	b := []byte{
 		emm.PDEPSMobilityMgmt | (emm.SecurityHeaderPlain << 4), // 0x07
-		emm.MsgAttachRequest,                                    // 0x41
-		0x71,                                                    // NAS KSI=7 (no key), attach type=1 (EPS only)
+		emm.MsgAttachRequest, // 0x41
+		0x71,                 // NAS KSI=7 (no key), attach type=1 (EPS only)
 	}
 
 	// EPS Mobile Identity (IMSI)
@@ -276,7 +276,7 @@ func buildAttachRequest(imsi string) []byte {
 func buildAuthResponse(res []byte) []byte {
 	b := []byte{
 		emm.PDEPSMobilityMgmt | (emm.SecurityHeaderPlain << 4), // 0x07
-		emm.MsgAuthenticationResponse,                           // 0x53
+		emm.MsgAuthenticationResponse,                          // 0x53
 		byte(len(res)),
 	}
 	b = append(b, res...)
@@ -288,7 +288,7 @@ func buildAuthResponse(res []byte) []byte {
 func (ue *UE) buildSecurityModeComplete() []byte {
 	inner := []byte{
 		emm.PDEPSMobilityMgmt | (emm.SecurityHeaderPlain << 4), // 0x07
-		emm.MsgSecurityModeComplete,                             // 0x5E
+		emm.MsgSecurityModeComplete,                            // 0x5E
 	}
 	return buildSecureHeader(emm.SecurityHeaderNewEPSSecurityCtx, ue.ulSeq, inner)
 }
@@ -298,7 +298,7 @@ func (ue *UE) buildSecurityModeComplete() []byte {
 func (ue *UE) buildAttachComplete() []byte {
 	inner := []byte{
 		emm.PDEPSMobilityMgmt | (emm.SecurityHeaderPlain << 4), // 0x07
-		emm.MsgAttachComplete,                                   // 0x43
+		emm.MsgAttachComplete, // 0x43
 		// ESM container: empty (no PDN bearer in Phase 1)
 		0x02, 0x01, 0x00, // ESM header: PD=2, PTI=0, (bearer ID=0)
 	}
@@ -311,8 +311,8 @@ func (ue *UE) buildAttachComplete() []byte {
 func buildSecureHeader(hdrType uint8, seq uint8, inner []byte) []byte {
 	b := make([]byte, 0, 7+len(inner))
 	b = append(b, (hdrType<<4)|emm.PDEPSMobilityMgmt) // sec header type + EMM PD
-	b = append(b, 0x00, 0x00, 0x00, 0x00)              // MAC = zero (EIA0)
-	b = append(b, seq)                                  // NAS sequence number
+	b = append(b, 0x00, 0x00, 0x00, 0x00)             // MAC = zero (EIA0)
+	b = append(b, seq)                                // NAS sequence number
 	b = append(b, inner...)
 	return b
 }
@@ -400,4 +400,3 @@ func imsiAdd(base string, offset int) string {
 	}
 	return string(out)
 }
-
