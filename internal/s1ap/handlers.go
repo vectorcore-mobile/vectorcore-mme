@@ -267,6 +267,9 @@ type Server struct {
 
 	transportMu sync.Mutex
 	sctpSrv     *s1sctp.Server
+
+	// t3460 overrides the T3460 duration when non-zero (tests only).
+	t3460 time.Duration
 }
 
 // NewServer creates a new S1AP Server.

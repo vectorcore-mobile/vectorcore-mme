@@ -49,7 +49,14 @@ func afAUTS() []byte { return bytes.Repeat([]byte{0x5A}, emm.AUTSLength) }
 // Authentication Request for the vector afVector(0x10).
 func newAuthFailureFixture(t *testing.T) (*Server, *resyncS6aMock, *uecontext.Context, chan []byte) {
 	t.Helper()
+	return newAuthFailureFixtureWith(t, 0)
+}
+
+// newAuthFailureFixtureWith uses the given T3460 duration (0 = default).
+func newAuthFailureFixtureWith(t *testing.T, t3460 time.Duration) (*Server, *resyncS6aMock, *uecontext.Context, chan []byte) {
+	t.Helper()
 	srv := newTAUTestServer()
+	srv.t3460 = t3460
 	mock := &resyncS6aMock{}
 	srv.s6a = mock
 	ch := setupSendCapture(srv, afAddr)
@@ -61,6 +68,7 @@ func newAuthFailureFixture(t *testing.T) (*Server, *resyncS6aMock, *uecontext.Co
 	ue.AttachStep = uecontext.AttachStepWaitingAIA
 	ue.Unlock()
 	srv.ueManager.Register(ue)
+	t.Cleanup(func() { srv.ueManager.Remove(ue) })
 
 	rand, xres, autn, kasme := afVector(0x10)
 	srv.HandleAIAResult(ue.MMEUES1APID, rand, xres, autn, kasme, nil)

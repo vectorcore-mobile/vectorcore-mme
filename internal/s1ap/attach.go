@@ -826,6 +826,7 @@ func (s *Server) processAuthResponse(ue *uecontext.Context, body []byte, log *za
 			zap.Uint8("attach_step", step))
 		return nil
 	}
+	stopT3460Locked(ue)
 	xres := ue.XRES
 	kasme := ue.KASME
 	ueCap := ue.UENetworkCapability

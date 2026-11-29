@@ -170,6 +170,7 @@ func (s *Server) HandleAIAResult(mmeUEID uint32, rand, xres, autn, kasme []byte,
 		log.Error("s1ap: failed to encode Auth Request", zap.Error(err))
 		return
 	}
+	s.startT3460(ue, authReq, rand, log)
 	s.sendDownlinkNASTransport(enbAddr, mmeID, enbUEID, authReq)
 	metrics.NASProceduresTotal.WithLabelValues("Authentication", "sent").Inc()
 	log.Info("s1ap: Authentication Request sent")

@@ -25,7 +25,7 @@ func (s *Server) processAuthFailure(ue *uecontext.Context, body []byte, log *zap
 			zap.Uint8("attach_step", step))
 		return nil
 	}
-	ue.StopTimer(uecontext.TimerT3460)
+	stopT3460Locked(ue)
 	var cause uint8
 	var resync []byte
 	if decErr == nil {
@@ -91,7 +91,7 @@ func (s *Server) processAuthFailure(ue *uecontext.Context, body []byte, log *zap
 // Authentication Reject (TS 24.301 §5.4.2.5) and drops the UE context.
 func (s *Server) rejectAuthentication(ue *uecontext.Context, reason string, log *zap.Logger) {
 	ue.Lock()
-	ue.StopTimer(uecontext.TimerT3460)
+	stopT3460Locked(ue)
 	mmeUEID, enbAddr, enbUEID := ue.MMEUES1APID, ue.ENBGlobalID, ue.ENBS1APID
 	ue.Unlock()
 	log.Warn("s1ap: sending Authentication Reject", zap.String("reason", reason))

@@ -323,6 +323,11 @@ type Context struct {
 	// answered with an HSS re-synchronisation; a further one is rejected
 	// (TS 24.301 §5.4.2.7 item e, NOTE 3).
 	AuthResyncAttempts uint8
+	// PendingAuthRequestNAS is the Authentication Request sent for the
+	// challenge in flight, retransmitted on T3460 expiry; AuthRequestRetries
+	// counts those retransmissions (TS 24.301 §5.4.2.7 item b).
+	PendingAuthRequestNAS []byte
+	AuthRequestRetries    uint8
 
 	// Last known TAI
 	TAI *emm.TAI
