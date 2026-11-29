@@ -2,9 +2,11 @@ package s1ap
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
 	"sort"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -69,7 +71,6 @@ func (s *Server) handlePathSwitchRequest(remoteAddr string, p *pdu.PDU, ieList [
 	ue.Lock()
 	emmState := ue.EMMState
 	sgwcTEID := ue.SGWC_TEID
-	sgwAddr := ue.SGWAddress
 	ue.Unlock()
 
 	if emmState != emm.StateRegistered {
@@ -100,7 +101,7 @@ func (s *Server) handlePathSwitchRequest(remoteAddr string, p *pdu.PDU, ieList [
 		return
 	}
 
-	mbrBearers, bearerErr := pathSwitchMBRBearersLocked(ue, uplinkBearers)
+	mbrReqs, bearerErr := pathSwitchSessionMBRs(ue, uplinkBearers)
 	if bearerErr != nil {
 		log.Warn("s1ap: PathSwitch: invalid bearer list", zap.Error(bearerErr))
 		metrics.PathSwitchTotal.WithLabelValues("no_bearer").Inc()
@@ -108,60 +109,118 @@ func (s *Server) handlePathSwitchRequest(remoteAddr string, p *pdu.PDU, ieList [
 		return
 	}
 
-	log = log.With(zap.Int("bearer_count", len(mbrBearers)))
-	log.Info("s1ap: PathSwitch: sending Modify Bearer Request")
+	if _, busy := s.pathSwitchInFlight.LoadOrStore(mmeUEID, struct{}{}); busy {
+		log.Warn("s1ap: PathSwitch: another Path Switch is already in progress for this UE")
+		metrics.PathSwitchTotal.WithLabelValues("wrong_state").Inc()
+		s.sendPathSwitchFailure(remoteAddr, mmeUEID, enbUEID)
+		return
+	}
 
-	// Kick off MBR + Ack/Failure in a goroutine so we don't block the SCTP receive loop.
-	go func() {
-		mbr := &gtpv2.ModifyBearerRequest{
-			SGWAddress: sgwAddr,
-			SGWC_TEID:  sgwcTEID,
-			Bearers:    mbrBearers,
-			RATType:    gtpv2.RATTypeEUTRAN,
-		}
-		if err := s.s11.SendMBR(mmeUEID, mbr); err != nil {
-			log.Warn("s1ap: PathSwitch: MBR failed", zap.Error(err))
-			metrics.PathSwitchTotal.WithLabelValues("s11_error").Inc()
-			s.sendPathSwitchFailure(remoteAddr, mmeUEID, enbUEID)
-			return
-		}
+	log = log.With(zap.Int("bearer_count", len(uplinkBearers)), zap.Int("session_count", len(mbrReqs)))
+	log.Info("s1ap: PathSwitch: sending Modify Bearer Requests")
 
-		// MBR succeeded — update UE context under lock.
-		ue.Lock()
-		ue.ENBS1APID = enbUEID
-		ue.ENBGlobalID = remoteAddr
-		applyPathSwitchBearersLocked(ue, uplinkBearers)
-		ue.SetECMState(emm.ECMConnected)
-
-		// Pre-compute next NH for the subsequent handover (TS 33.401 §A.4).
-		currentNH := ue.NH
-		currentNCC := ue.NCC
-		if len(currentNH) == 32 {
-			if nextNH, nhErr := security.DeriveNH(ue.KASME, currentNH); nhErr == nil {
-				ue.NH = nextNH
-				ue.NCC = (currentNCC + 1) % 8
-			}
-		}
-
-		// Snapshot for Ack.
-		ackNH := currentNH
-		ackNCC := currentNCC
-		accessRestriction := ue.AccessRestrictionData
-		servingTAI := ue.TAI
-		ue.Unlock()
-
-		log.Info("s1ap: PathSwitch: success, sending Ack",
-			zap.Uint8("ncc", ackNCC))
-		metrics.PathSwitchTotal.WithLabelValues("success").Inc()
-
-		secCtxValue := encodeSecurityContextIE(ackNH, ackNCC)
-		s.sendPathSwitchAck(remoteAddr, mmeUEID, enbUEID, secCtxValue, accessRestriction, servingTAI)
-
-		s.persistUERecoverySnapshot(ue, models.RecoveryStateActiveSnapshot, "ESTABLISHED")
-	}()
+	// One MBR per S-GW S11 session (TS 23.401 §5.5.1.1.2). The Ack is sent and
+	// the UE context switched only after every session has accepted.
+	s.sendSessionMBRs(mmeUEID, "pathswitch", mbrReqs, pathSwitchMBRTimeout, func(results []sessionMBRResult) {
+		s.finishPathSwitch(ue, remoteAddr, mmeUEID, enbUEID, uplinkBearers, results, log)
+	})
 }
 
-func pathSwitchMBRBearersLocked(ue *uecontext.Context, requested []pathSwitchBearer) ([]gtpv2.ModifyBearer, error) {
+// pathSwitchMBRTimeout bounds the wait for all Modify Bearer Responses of one
+// Path Switch. The S11 client has no MBR response timeout of its own.
+var pathSwitchMBRTimeout = 5 * time.Second
+
+// finishPathSwitch runs once every session MBR has an outcome. Any failure
+// sends Path Switch Request Failure and leaves the UE context untouched;
+// sessions that did accept are not rolled back.
+func (s *Server) finishPathSwitch(ue *uecontext.Context, remoteAddr string, mmeUEID, enbUEID uint32, uplinkBearers []pathSwitchBearer, results []sessionMBRResult, log *zap.Logger) {
+	defer s.pathSwitchInFlight.Delete(mmeUEID)
+
+	failed := 0
+	timedOut := false
+	for _, r := range results {
+		fields := []zap.Field{
+			zap.String("sgw_addr", r.SGWAddress),
+			zap.Uint32("sgw_s11_teid", r.SGWC_TEID),
+			zap.Uint8s("ebis", r.EBIs),
+		}
+		if r.Err == nil {
+			log.Info("s1ap: PathSwitch: session Modify Bearer accepted", fields...)
+			continue
+		}
+		failed++
+		if errors.Is(r.Err, errSessionMBRTimeout) {
+			timedOut = true
+		}
+		log.Warn("s1ap: PathSwitch: session Modify Bearer failed", append(fields, zap.Error(r.Err))...)
+	}
+	if failed > 0 {
+		label := "s11_error"
+		if timedOut {
+			label = "s11_timeout"
+		}
+		log.Warn("s1ap: PathSwitch: not all sessions switched, sending Failure",
+			zap.Int("failed_sessions", failed),
+			zap.Int("total_sessions", len(results)))
+		metrics.PathSwitchTotal.WithLabelValues(label).Inc()
+		s.sendPathSwitchFailure(remoteAddr, mmeUEID, enbUEID)
+		return
+	}
+
+	if current, ok := s.ueManager.GetByMMEID(mmeUEID); !ok || current != ue {
+		log.Warn("s1ap: PathSwitch: UE context removed while waiting for Modify Bearer Responses")
+		metrics.PathSwitchTotal.WithLabelValues("ue_not_found").Inc()
+		s.sendPathSwitchFailure(remoteAddr, mmeUEID, enbUEID)
+		return
+	}
+
+	// All sessions accepted — update UE context under lock.
+	ue.Lock()
+	if ue.EMMState != emm.StateRegistered {
+		emmState := ue.EMMState
+		ue.Unlock()
+		log.Warn("s1ap: PathSwitch: UE left EMM-REGISTERED while waiting for Modify Bearer Responses",
+			zap.Stringer("emm_state", emmState))
+		metrics.PathSwitchTotal.WithLabelValues("wrong_state").Inc()
+		s.sendPathSwitchFailure(remoteAddr, mmeUEID, enbUEID)
+		return
+	}
+	ue.ENBS1APID = enbUEID
+	ue.ENBGlobalID = remoteAddr
+	applyPathSwitchBearersLocked(ue, uplinkBearers)
+	ue.SetECMState(emm.ECMConnected)
+
+	// Pre-compute next NH for the subsequent handover (TS 33.401 §A.4).
+	currentNH := ue.NH
+	currentNCC := ue.NCC
+	if len(currentNH) == 32 {
+		if nextNH, nhErr := security.DeriveNH(ue.KASME, currentNH); nhErr == nil {
+			ue.NH = nextNH
+			ue.NCC = (currentNCC + 1) % 8
+		}
+	}
+
+	// Snapshot for Ack.
+	ackNH := currentNH
+	ackNCC := currentNCC
+	accessRestriction := ue.AccessRestrictionData
+	servingTAI := ue.TAI
+	ue.Unlock()
+
+	log.Info("s1ap: PathSwitch: success, sending Ack",
+		zap.Uint8("ncc", ackNCC))
+	metrics.PathSwitchTotal.WithLabelValues("success").Inc()
+
+	secCtxValue := encodeSecurityContextIE(ackNH, ackNCC)
+	s.sendPathSwitchAck(remoteAddr, mmeUEID, enbUEID, secCtxValue, accessRestriction, servingTAI)
+
+	s.persistUERecoverySnapshot(ue, models.RecoveryStateActiveSnapshot, "ESTABLISHED")
+}
+
+// pathSwitchSessionMBRs validates the eNB's E-RAB list against the UE's
+// established bearers and builds one Modify Bearer Request per owning S-GW
+// S11 session. Dedicated bearers travel with the PDN they are linked to.
+func pathSwitchSessionMBRs(ue *uecontext.Context, requested []pathSwitchBearer) ([]*gtpv2.ModifyBearerRequest, error) {
 	ue.Lock()
 	defer ue.Unlock()
 
@@ -170,8 +229,13 @@ func pathSwitchMBRBearersLocked(ue *uecontext.Context, requested []pathSwitchBea
 	}
 
 	known := make(map[uint8]struct{}, len(ue.PDNs)+len(ue.DedicatedBearers)+1)
+	pdnByDefaultEBI := make(map[uint8]*uecontext.PDNContext, len(ue.PDNs))
 	for _, pdn := range ue.PDNs {
-		if pdn == nil || pdn.DefaultEBI == 0 || !pdn.ERABEstablished || pdn.ModifyBearerFailed {
+		if pdn == nil || pdn.DefaultEBI == 0 {
+			continue
+		}
+		pdnByDefaultEBI[pdn.DefaultEBI] = pdn
+		if !pdn.ERABEstablished || pdn.ModifyBearerFailed {
 			continue
 		}
 		known[pdn.DefaultEBI] = struct{}{}
@@ -179,15 +243,37 @@ func pathSwitchMBRBearersLocked(ue *uecontext.Context, requested []pathSwitchBea
 	if ue.DefaultEBI != 0 && ue.SGWU_TEID != 0 && len(ue.SGWU_IP) != 0 {
 		known[ue.DefaultEBI] = struct{}{}
 	}
+	linkedEBI := make(map[uint8]uint8, len(ue.DedicatedBearers))
 	for _, bearer := range ue.DedicatedBearers {
 		if bearer == nil || bearer.AssignedEBI == 0 || !bearer.ERABEstablished || bearer.SGWS1UTEID == 0 || len(bearer.SGWS1UIP) == 0 {
 			continue
 		}
 		known[bearer.AssignedEBI] = struct{}{}
+		linkedEBI[bearer.AssignedEBI] = bearer.LinkedEBI
 	}
 
+	// sessionFor resolves the S11 session owning a bearer. The legacy
+	// UE-level session is used only for the primary PDN (ue.DefaultEBI).
+	sessionFor := func(ebi uint8) (string, uint32, bool) {
+		owner := ebi
+		if linked, ok := linkedEBI[ebi]; ok {
+			owner = linked
+		}
+		if pdn := pdnByDefaultEBI[owner]; pdn != nil && pdn.SGWC_TEID != 0 {
+			return pdn.SGWAddress, pdn.SGWC_TEID, true
+		}
+		if owner == ue.DefaultEBI && ue.SGWC_TEID != 0 {
+			return ue.SGWAddress, ue.SGWC_TEID, true
+		}
+		return "", 0, false
+	}
+
+	type sessionKey struct {
+		addr string
+		teid uint32
+	}
+	groups := make(map[sessionKey]*gtpv2.ModifyBearerRequest)
 	seen := make(map[uint8]struct{}, len(requested))
-	out := make([]gtpv2.ModifyBearer, 0, len(requested))
 	for _, bearer := range requested {
 		if bearer.TEID == 0 || len(bearer.IP) == 0 {
 			return nil, fmt.Errorf("path switch E-RAB: missing transport for EBI %d", bearer.EBI)
@@ -199,14 +285,33 @@ func pathSwitchMBRBearersLocked(ue *uecontext.Context, requested []pathSwitchBea
 			return nil, fmt.Errorf("path switch E-RAB: unknown EBI %d", bearer.EBI)
 		}
 		seen[bearer.EBI] = struct{}{}
-		out = append(out, gtpv2.ModifyBearer{
+		addr, teid, ok := sessionFor(bearer.EBI)
+		if !ok {
+			return nil, fmt.Errorf("path switch E-RAB: no S11 session for EBI %d", bearer.EBI)
+		}
+		key := sessionKey{addr: addr, teid: teid}
+		req := groups[key]
+		if req == nil {
+			req = &gtpv2.ModifyBearerRequest{
+				SGWAddress: addr,
+				SGWC_TEID:  teid,
+				RATType:    gtpv2.RATTypeEUTRAN,
+			}
+			groups[key] = req
+		}
+		req.Bearers = append(req.Bearers, gtpv2.ModifyBearer{
 			EBI:       bearer.EBI,
 			ENBU_TEID: bearer.TEID,
 			ENBU_IP:   append(net.IP(nil), bearer.IP...),
 		})
 	}
 
-	sort.Slice(out, func(i, j int) bool { return out[i].EBI < out[j].EBI })
+	out := make([]*gtpv2.ModifyBearerRequest, 0, len(groups))
+	for _, req := range groups {
+		sort.Slice(req.Bearers, func(i, j int) bool { return req.Bearers[i].EBI < req.Bearers[j].EBI })
+		out = append(out, req)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Bearers[0].EBI < out[j].Bearers[0].EBI })
 	return out, nil
 }
 

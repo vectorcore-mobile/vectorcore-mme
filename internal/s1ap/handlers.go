@@ -243,6 +243,8 @@ type Server struct {
 
 	completedCreateBearerResponses sync.Map // string bearerTxKey -> *cachedCreateBearerResponse
 	pendingERABModificationInds    sync.Map // string correlationID -> *pendingERABModificationIndication
+	pendingSessionMBRs             sync.Map // string correlationID -> *sessionMBRTransaction
+	pathSwitchInFlight             sync.Map // uint32 mmeUEID -> struct{}
 	pwsTransactions                sync.Map // string -> *pwsTransaction
 	pwsTransactionMu               sync.Mutex
 	pwsTransactionBases            map[string]struct{} // in-flight CBC/procedure/warning identities

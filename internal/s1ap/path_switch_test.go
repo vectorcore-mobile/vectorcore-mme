@@ -25,6 +25,9 @@ type mbrMockS11 struct {
 	mbrErr   error    // error returned from SendMBR (nil = success)
 	mbrCalls []uint32 // mmeUEIDs passed to SendMBR
 	reqs     []*gtpv2.ModifyBearerRequest
+	// onMBR, when set, is called after a successful SendMBR so a test can
+	// deliver the Modify Bearer Response.
+	onMBR func(mmeUEID uint32, req *gtpv2.ModifyBearerRequest)
 }
 
 func (m *mbrMockS11) SendCSR(_ uint32, _ *gtpv2.CreateSessionRequest) error { return nil }
@@ -34,7 +37,11 @@ func (m *mbrMockS11) SendMBR(mmeUEID uint32, req *gtpv2.ModifyBearerRequest) err
 	m.mbrCalls = append(m.mbrCalls, mmeUEID)
 	m.reqs = append(m.reqs, req)
 	err := m.mbrErr
+	onMBR := m.onMBR
 	m.mu.Unlock()
+	if err == nil && onMBR != nil {
+		onMBR(mmeUEID, req)
+	}
 	return err
 }
 
@@ -140,8 +147,19 @@ func drainPS(ch chan []byte) [][]byte {
 }
 
 // newPathSwitchTestServer creates a server with a configurable S11 mock.
+// When s11 is an mbrMockS11, every MBR is answered asynchronously with
+// Request Accepted, as an S-GW would; tests may replace mock.onMBR.
 func newPathSwitchTestServer(s11 S11Client) *Server {
 	srv := newTestServer(s11)
+	if mock, ok := s11.(*mbrMockS11); ok {
+		mock.mu.Lock()
+		if mock.onMBR == nil {
+			mock.onMBR = func(mmeUEID uint32, req *gtpv2.ModifyBearerRequest) {
+				go srv.HandleMBRResult(mmeUEID, req.CorrelationID, &gtpv2.ModifyBearerResponse{Cause: gtpv2.CauseRequestAccepted}, nil)
+			}
+		}
+		mock.mu.Unlock()
+	}
 	return srv
 }
 

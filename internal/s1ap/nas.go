@@ -919,6 +919,9 @@ func (s *Server) HandleCSRResult(mmeUEID uint32, resp *gtpv2.CreateSessionRespon
 // HandleMBRResult is called when a Modify Bearer Response arrives.
 func (s *Server) HandleMBRResult(mmeUEID uint32, correlationID string, resp *gtpv2.ModifyBearerResponse, err error) {
 	if correlationID != "" {
+		if s.handleSessionMBRResult(mmeUEID, correlationID, resp, err) {
+			return
+		}
 		if s.handlePendingERABModificationMBRResult(mmeUEID, correlationID, resp, err) {
 			return
 		}
