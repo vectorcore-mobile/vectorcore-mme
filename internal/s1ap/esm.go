@@ -314,7 +314,19 @@ func (s *Server) handlePDNConnectivityRequest(ue *uecontext.Context, req *esm.PD
 	if ue.PDNs == nil {
 		ue.PDNs = make(map[string]*uecontext.PDNContext)
 	}
-	if _, exists := ue.PDNs[requestedAPN]; exists {
+	if existing, exists := ue.PDNs[requestedAPN]; exists {
+		if oldEBI, startCleanup, deferred := s.replaceStalePDNLocked(ue, existing, req, requestedAPN, log); deferred {
+			ue.Unlock()
+			log.Info("s1ap: PDN Connectivity Request for an APN the MME still holds; replacing the stale PDN",
+				zap.String("requested_apn", requestedAPN),
+				zap.Uint8("old_default_ebi", oldEBI),
+				zap.Uint8("pti", req.ProcedureTransactionID),
+				zap.Bool("old_pdn_already_releasing", !startCleanup))
+			if startCleanup {
+				s.advancePDNDisconnectCleanup(ue, oldEBI, log)
+			}
+			return nil
+		}
 		ue.Unlock()
 		log.Info("s1ap: PDN Connectivity Request for already active APN",
 			zap.String("requested_apn", requestedAPN),
@@ -1025,7 +1037,7 @@ func (s *Server) advancePDNDisconnectCleanup(ue *uecontext.Context, linkedEBI ui
 	// The default bearer's E-RAB is released with its dedicated bearers'
 	// (TS 23.401 §5.10.3); otherwise the eNB keeps a radio bearer for it.
 	releaseEBIs := make([]uint8, 0, len(linkedDedicated)+1)
-	if pdn.ERABEstablished {
+	if pdn.ERABEstablished && pdn.ENBU_TEID != 0 {
 		releaseEBIs = append(releaseEBIs, linkedEBI)
 	}
 	for _, ebi := range linkedDedicated {

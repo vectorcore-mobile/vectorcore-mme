@@ -641,9 +641,7 @@ func (s *Server) tauAcceptOptionsForRequest(ue *uecontext.Context, log *zap.Logg
 	}
 	var reconciledDetails string
 	if requestStatus != nil && reconcileRequestStatus {
-		ue.Lock()
-		reconciledDetails = tauReconcileBearerStatusLocked(ue, requestStatus)
-		ue.Unlock()
+		reconciledDetails = s.syncUEReportedBearers(ue, requestStatus, "tau-bearer-status", log)
 	}
 	ue.Lock()
 	mmeStatus, activeDetails, skippedDetails := tauMMEBearerContextStatusSnapshotLocked(ue)
@@ -805,62 +803,6 @@ func tauIntersectBearerStatuses(a, b *emm.EPSBearerContextStatus) *emm.EPSBearer
 		return a
 	}
 	return &emm.EPSBearerContextStatus{Bitmap: a.Bitmap & b.Bitmap}
-}
-
-func tauReconcileBearerStatusLocked(ue *uecontext.Context, requestStatus *emm.EPSBearerContextStatus) string {
-	if ue == nil || requestStatus == nil {
-		return "none"
-	}
-
-	changes := make([]string, 0, len(ue.PDNs)+len(ue.DedicatedBearers))
-
-	for _, pdn := range sortedPDNContextsLocked(ue) {
-		if pdn == nil || pdn.DefaultEBI == 0 {
-			continue
-		}
-		if requestStatus.HasEBI(pdn.DefaultEBI) {
-			continue
-		}
-		if tauPDNIsInactiveForStatusSync(pdn) {
-			continue
-		}
-		changes = append(changes, fmt.Sprintf("pdn(apn=%s,ebi=%d,state=%s->tau-suspended)", pdn.APN, pdn.DefaultEBI, pdn.State))
-		pdn.NASAccepted = false
-		pdn.ERABEstablished = false
-		pdn.ModifyBearerSent = false
-		pdn.ModifyBearerAccepted = false
-		pdn.ModifyBearerFailed = false
-		pdn.ModifyBearerDeferred = false
-		pdn.ModifyBearerFallbackSent = false
-		pdn.ENBU_TEID = 0
-		pdn.ENBU_IP = nil
-		pdn.State = "tau-suspended"
-	}
-
-	for _, ebi := range sortedDedicatedBearerEBIsLocked(ue) {
-		proc := ue.DedicatedBearers[ebi]
-		if proc == nil || proc.AssignedEBI == 0 {
-			continue
-		}
-		if requestStatus.HasEBI(proc.AssignedEBI) {
-			continue
-		}
-		if tauDedicatedBearerInactive(proc) {
-			continue
-		}
-		changes = append(changes, fmt.Sprintf("dedicated(ebi=%d,linked=%d,state=%s->tau-suspended)", proc.AssignedEBI, proc.LinkedEBI, proc.State))
-		proc.NASAccepted = false
-		proc.ERABEstablished = false
-		proc.ERABFailed = false
-		proc.ENBS1UTEID = 0
-		proc.ENBS1UIP = nil
-		proc.State = "tau-suspended"
-	}
-
-	if len(changes) == 0 {
-		return "none"
-	}
-	return strings.Join(changes, "; ")
 }
 
 func (s *Server) sendTAUAcceptWithOptions(ue *uecontext.Context, log *zap.Logger, opts tauAcceptOptions) error {
@@ -1116,7 +1058,7 @@ func tauDedicatedBearerInactive(proc *uecontext.DedicatedBearerContext) bool {
 		return true
 	}
 	switch proc.State {
-	case "deleting", "erab-setup-failed", "release-failed", "release-missing", "waiting_erab_release", "tau-suspended":
+	case "deleting", "erab-setup-failed", "release-failed", "release-missing", "waiting_erab_release":
 		return true
 	default:
 		return false
@@ -1131,7 +1073,7 @@ func tauPDNIsInactiveForStatusSync(pdn *uecontext.PDNContext) bool {
 		return true
 	}
 	switch pdn.State {
-	case "", "inactive", "disconnecting", "disconnected", "erab-setup-failed", "tau-suspended":
+	case "", "inactive", "disconnecting", "disconnected", "erab-setup-failed":
 		return true
 	default:
 		return !pdn.NASAccepted && !pdn.ERABEstablished && !pdn.ModifyBearerAccepted

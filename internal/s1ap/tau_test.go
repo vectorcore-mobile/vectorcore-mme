@@ -1397,11 +1397,15 @@ func TestHandleIdleTAUMessage_BearerStatusMismatchIncludesTAUAcceptStatus(t *tes
 	if got := realUE.PDNs["internet"].State; got != "active" {
 		t.Fatalf("internet PDN state got %q, want active", got)
 	}
-	if got := realUE.PDNs["ims"].State; got != "tau-suspended" {
-		t.Fatalf("ims PDN state got %q, want tau-suspended", got)
+	// TS 24.301 §5.5.3.2.4: the IMS PDN the UE reports inactive is
+	// deactivated locally (its session deleted), not parked.
+	ims := realUE.PDNs["ims"]
+	if ims == nil {
+		return // already removed (no S-GW session to delete in this fixture)
 	}
-	if realUE.PDNs["ims"].NASAccepted || realUE.PDNs["ims"].ERABEstablished || realUE.PDNs["ims"].ModifyBearerAccepted {
-		t.Fatal("ims PDN should be suspended in MME state after TAU mismatch")
+	if !ims.DisconnectRequested || !ims.DisconnectByNetwork || ims.State != "pdn-disconnect-delete-session-pending" {
+		t.Fatalf("ims PDN = state %q disconnect=%v by_network=%v, want local deactivation awaiting DSRsp",
+			ims.State, ims.DisconnectRequested, ims.DisconnectByNetwork)
 	}
 }
 

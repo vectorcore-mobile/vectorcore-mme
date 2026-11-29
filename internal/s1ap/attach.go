@@ -696,6 +696,13 @@ func (s *Server) processEMM(ue *uecontext.Context, result *nas.DecodeResult, att
 
 func (s *Server) processExtendedServiceRequest(ue *uecontext.Context, body []byte, log *zap.Logger) error {
 	req, err := emm.DecodeExtendedServiceRequest(body)
+	if err == nil && req.EPSBearerStatus != nil {
+		// TS 24.301 §5.6.1.4.1: bearers the UE reports inactive are
+		// deactivated locally, whatever the service type.
+		if details := s.syncUEReportedBearers(ue, req.EPSBearerStatus, "esr-bearer-status", log); details != "none" {
+			log.Info("s1ap: Extended Service Request EPS bearer context status applied", zap.String("bearer_sync", details))
+		}
+	}
 	if err == nil && req.ServiceType == emm.ServiceTypeMobileTerminatingCSFallback {
 		ue.Lock()
 		mmeUEID, imsi := ue.MMEUES1APID, ue.IMSI

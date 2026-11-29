@@ -497,6 +497,13 @@ func (s *Server) handleInitialUEExtendedServiceRequest(
 		return
 	}
 
+	// Bearers the UE reports inactive are deactivated locally before the
+	// resume selects what to set up (TS 24.301 §5.6.1.4.1).
+	if req.EPSBearerStatus != nil {
+		if details := s.syncUEReportedBearers(realUE, req.EPSBearerStatus, "esr-bearer-status", log); details != "none" {
+			log.Info("s1ap: Extended Service Request EPS bearer context status applied", zap.String("bearer_sync", details))
+		}
+	}
 	s.resumeIdleUEFromInitialUE(tempUE, realUE, tai, log)
 	metrics.NASProceduresTotal.WithLabelValues("ExtendedServiceRequest", "attempt").Inc()
 }

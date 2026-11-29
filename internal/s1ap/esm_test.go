@@ -690,6 +690,9 @@ func TestProcessESM_PDNConnectivityRequestAllocatesDefaultBearerAroundDedicatedB
 	}
 }
 
+// The IMS PDN here is still being activated (NAS not yet accepted), so a
+// second request for it is rejected; an established one is replaced instead
+// (see TestStalePDN* in bearer_status_sync_test.go).
 func TestProcessESM_PDNConnectivityRequestAlreadyActiveSendsReject(t *testing.T) {
 	srv := newTAUTestServer()
 	const remoteAddr = "10.0.0.24:36412"

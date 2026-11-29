@@ -1122,6 +1122,7 @@ func (s *Server) cleanupDisconnectedPDN(mmeUEID uint32, linkedEBI uint8, reason 
 		zap.String("apn", targetAPN),
 		zap.Uint8("linked_ebi", removedLinkedEBI),
 		zap.String("reason", reason))
+	s.resumeDeferredPDNRequest(mmeUEID, removedLinkedEBI)
 	return true
 }
 

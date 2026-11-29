@@ -22,4 +22,8 @@ func TestDecodeExtendedServiceRequestTMSI(t *testing.T) {
 	if req.ServiceType != 0 {
 		t.Fatalf("ServiceType got %d, want 0", req.ServiceType)
 	}
+	// Device properties (0xD0) is skipped; EPS bearer context status 0x57 = EBI 5.
+	if req.EPSBearerStatus == nil || req.EPSBearerStatus.Bitmap != 1<<5 {
+		t.Fatalf("EPSBearerStatus = %+v, want EBI 5", req.EPSBearerStatus)
+	}
 }

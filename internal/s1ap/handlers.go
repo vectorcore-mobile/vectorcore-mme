@@ -276,6 +276,10 @@ type Server struct {
 	// moReplayCache remembers recently delivered MO SMS (see mo_sms_replay.go).
 	moReplayOnce  sync.Once
 	moReplayCache *moReplayCache
+	// deferredPDNRequests holds a PDN Connectivity Request waiting for a stale
+	// PDN to the same APN to be removed (mmeUEID → *deferredPDNRequest).
+	deferredPDNRequests   sync.Map
+	pdnReplacementTimeout time.Duration
 	// t3460 overrides the T3460 duration when non-zero (tests only).
 	t3460 time.Duration
 }

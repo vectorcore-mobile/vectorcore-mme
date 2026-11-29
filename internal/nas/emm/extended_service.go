@@ -24,6 +24,9 @@ type ExtendedServiceRequest struct {
 	IdentityType        uint8
 	MTMSI               uint32
 	GUTI                *GUTI
+	// EPSBearerStatus is the optional EPS bearer context status (IEI 0x57,
+	// TS 24.301 §8.2.15.4); nil when absent or malformed.
+	EPSBearerStatus *EPSBearerContextStatus
 }
 
 // DecodeExtendedServiceRequest decodes the subset of Extended Service Request
@@ -66,6 +69,31 @@ func DecodeExtendedServiceRequest(data []byte) (*ExtendedServiceRequest, error) 
 		out.MTMSI = guti.MTMSI
 	default:
 		return nil, fmt.Errorf("emm: Extended Service Request unsupported identity type %d", out.IdentityType)
+	}
+
+	// Optional IEs: type 1 TV (high nibble IEI, e.g. CSFB response 0xB-,
+	// device properties 0xD-) take one octet; the rest are TLV. A malformed
+	// tail is ignored: the mandatory part has already been decoded.
+	offset += mobileIDLen
+	for offset < len(data) {
+		iei := data[offset]
+		if iei&0x80 != 0 {
+			offset++
+			continue
+		}
+		if offset+1 >= len(data) {
+			break
+		}
+		l := int(data[offset+1])
+		if offset+2+l > len(data) {
+			break
+		}
+		if iei == 0x57 {
+			if st, err := DecodeEPSBearerContextStatus(data[offset+2 : offset+2+l]); err == nil {
+				out.EPSBearerStatus = st
+			}
+		}
+		offset += 2 + l
 	}
 
 	return out, nil

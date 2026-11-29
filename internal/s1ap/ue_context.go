@@ -965,9 +965,7 @@ func clearUEAccessPathsLocked(ue *uecontext.Context) {
 		bearer.ENBS1UTEID = 0
 		bearer.ENBS1UIP = nil
 		bearer.ERABEstablished = false
-		if bearer.State != "tau-suspended" {
-			bearer.State = "idle"
-		}
+		bearer.State = "idle"
 	}
 }
 
