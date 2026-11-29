@@ -60,6 +60,7 @@ func (s *Server) HandleDownlinkDataNotification(peer string, req *gtpv2.Downlink
 		duplicateType string
 		joined        bool
 		noENB         bool
+		deferred      bool
 	)
 
 	now := time.Now()
@@ -80,6 +81,45 @@ func (s *Server) HandleDownlinkDataNotification(peer string, req *gtpv2.Downlink
 	}
 	if cause == gtpv2.CauseRequestAccepted && emmState != emm.StateRegistered {
 		cause = gtpv2.CauseContextNotFound
+	}
+	if cause == gtpv2.CauseRequestAccepted && ecmState == emm.ECMConnected && ue.S1ReleasePending && s.pagingCfg.DDNEnabled {
+		// TS 23.401 §5.3.5: Release Access Bearers has already made the S-GW
+		// treat the UE as idle, but this MME keeps it ECM-CONNECTED until UE
+		// Context Release Complete. Accept the DDN as a network-triggered
+		// service request and page once the UE is ECM-IDLE
+		// (settleDeferredDDNPaging). Deciding under the UE lock serialises
+		// this with Release Complete.
+		deferred = true
+		key := ddnDuplicateKey(peer, req.TEID, req.SeqNum, ebi)
+		tx := ue.DDNPaging
+		if tx != nil && !ddnPagingTerminal(tx.Status) {
+			joined = true
+			duplicateType = "joined"
+			if tx.DedupKeys == nil {
+				tx.DedupKeys = make(map[string]time.Time)
+			}
+			if _, ok := tx.DedupKeys[key]; ok {
+				duplicateType = "exact"
+			}
+			tx.DedupKeys[key] = now
+			if tx.JoinedBearers == nil {
+				tx.JoinedBearers = make(map[uint8]struct{})
+			}
+			if ebi != 0 {
+				tx.JoinedBearers[ebi] = struct{}{}
+			}
+			if arp != 0 {
+				tx.ARPRaw = arp
+			}
+			tx.LastDDNAt = now
+			tx.LastAckCause = gtpv2.CauseRequestAccepted
+		} else {
+			tx = newDDNPagingTransactionLocked(ue, peer, req, now)
+			tx.Status = uecontext.DDNPagingDeferred
+			ue.DDNPaging = tx
+			s.startDeferredDDNTimeoutLocked(ue, tx.ID)
+		}
+		txID = tx.ID
 	}
 	if cause == gtpv2.CauseRequestAccepted && ecmState == emm.ECMIdle && s.pagingCfg.DDNEnabled {
 		tx := ue.DDNPaging
@@ -172,6 +212,17 @@ func (s *Server) HandleDownlinkDataNotification(peer string, req *gtpv2.Downlink
 		return
 	}
 
+	if deferred {
+		s.sendDDNAck(peer, req.TEID, req.SeqNum, cause, nil)
+		s.log.Info("s11: DDN accepted during S1 release; paging deferred until ECM-IDLE",
+			zap.String("event", "ddn_paging_deferred"),
+			zap.String("transaction_id", txID),
+			zap.Bool("joined", joined),
+			zap.String("duplicate_type", duplicateType),
+			zap.Uint32("sequence", req.SeqNum),
+			zap.Uint32("header_teid", req.TEID))
+		return
+	}
 	if ecmState == emm.ECMConnected {
 		s.sendDDNAck(peer, req.TEID, req.SeqNum, cause, nil)
 		s.log.Info("s11: DDN paging suppressed because UE is already connected",
@@ -367,6 +418,109 @@ func (s *Server) onDDNPagingRetry(ue *uecontext.Context, txID string) {
 		})
 	}
 	ue.Unlock()
+}
+
+// defaultDeferredDDNTimeout bounds a deferred DDN wake when no paging
+// transaction timeout is configured.
+const defaultDeferredDDNTimeout = 10 * time.Second
+
+// startDeferredDDNTimeoutLocked arms the overall transaction bound for a
+// deferred DDN so it fails if the S1 release never completes.
+func (s *Server) startDeferredDDNTimeoutLocked(ue *uecontext.Context, txID string) {
+	timeout := s.pagingCfg.TransactionTimeout
+	if timeout <= 0 {
+		timeout = defaultDeferredDDNTimeout
+	}
+	ue.StartTimer(ddnPagingTimeoutTimerName, timeout, func() {
+		s.onDDNPagingTimeout(ue, txID)
+	})
+}
+
+// settleDeferredDDNPaging resolves a DDN accepted during S1 release. It is
+// called after every path that ends or advances the release: UE Context
+// Release Complete (all branches), S1 Reset and SCTP association loss.
+//   - UE now ECM-IDLE: page it exactly like an idle-mode DDN.
+//   - release still pending: keep waiting and re-arm the bound (Release
+//     Complete stops all UE timers).
+//   - UE connected again on a live binding: the resumed access path carries
+//     the data; complete the transaction.
+func (s *Server) settleDeferredDDNPaging(ue *uecontext.Context, trigger string) {
+	if ue == nil {
+		return
+	}
+	ue.Lock()
+	mmeUEID := ue.MMEUES1APID
+	ue.Unlock()
+	if current, ok := s.ueManager.GetByMMEID(mmeUEID); !ok || current != ue {
+		return
+	}
+
+	ue.Lock()
+	tx := ue.DDNPaging
+	if tx == nil || tx.Status != uecontext.DDNPagingDeferred {
+		ue.Unlock()
+		return
+	}
+	txID := tx.ID
+	if ue.ECMState != emm.ECMIdle {
+		if ue.S1ReleasePending {
+			s.startDeferredDDNTimeoutLocked(ue, txID)
+			ue.Unlock()
+			return
+		}
+		ue.Unlock()
+		s.completeDDNPagingIfPending(ue, trigger+"-ue-connected", nil)
+		return
+	}
+	if ue.EMMState != emm.StateRegistered || ue.ReachabilityState != "reachable" {
+		ue.Unlock()
+		s.failDDNPaging(ue, txID, gtpv2.CauseUnableToPageUE, "deferred_ue_not_pageable")
+		return
+	}
+	targets := s.findStrictENBsForTAILocked(ue)
+	if len(targets) == 0 {
+		ue.Unlock()
+		s.failDDNPaging(ue, txID, gtpv2.CauseUnableToPageUE, "no_matching_enb")
+		return
+	}
+	now := time.Now()
+	tx.Status = uecontext.DDNPagingPagingSent
+	tx.PagingAttemptCount = 1
+	tx.LastPagingAt = now
+	ue.PagingAttempts = 1
+	imsi := ue.IMSI
+	waited := now.Sub(tx.FirstDDNAt)
+	ue.Unlock()
+
+	s.log.Info("s1ap: deferred DDN paging started",
+		zap.String("event", "ddn_paging_started"),
+		zap.Uint32("mme_ue_id", mmeUEID),
+		zap.String("imsi", imsi),
+		zap.String("transaction_id", txID),
+		zap.String("trigger", trigger),
+		zap.Int64("deferred_ms", waited.Milliseconds()),
+		zap.Int("target_enb_count", len(targets)))
+	sent := 0
+	for _, addr := range targets {
+		if err := s.sendPaging(addr, ue, s.log.With(
+			zap.String("transaction_id", txID),
+			zap.Uint8("paging_attempt", 1),
+		)); err != nil {
+			s.log.Warn("s1ap: deferred DDN paging target failed",
+				zap.String("event", "ddn_paging_failed"),
+				zap.String("transaction_id", txID),
+				zap.String("target_enb", addr),
+				zap.Error(err))
+			continue
+		}
+		sent++
+	}
+	if sent == 0 {
+		s.failDDNPaging(ue, txID, gtpv2.CauseUnableToPageUE, "paging_transmit_failed")
+		return
+	}
+	metrics.PagingTotal.WithLabelValues("sent").Inc()
+	s.startDDNPagingTimers(ue, txID)
 }
 
 func (s *Server) onDDNPagingTimeout(ue *uecontext.Context, txID string) {

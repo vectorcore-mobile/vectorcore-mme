@@ -756,6 +756,7 @@ func (s *Server) handleDisconnect(remoteAddr string) {
 				zap.Bool("s11_delete_required", false))
 			s.persistUERecoverySnapshot(ue, models.RecoveryStateDisconnected, "ENB_DISCONNECT")
 			s.armReachabilityForIdle(ue, "enb-disconnect")
+			s.settleDeferredDDNPaging(ue, "enb-disconnect")
 			preserved++
 			continue
 		}

@@ -414,6 +414,9 @@ func (s *Server) handlePartialENBReset(remoteAddr string, items []resetConnectio
 				}
 			}
 			candidate.Unlock()
+			if action == "clear_s1_binding" {
+				s.settleDeferredDDNPaging(candidate, "enb-partial-reset")
+			}
 		}
 		s.log.Info("s1ap: partial Reset item", zap.Int("item_index", i), zap.Uint32("requested_mme_ue_id", item.MMEUEID), zap.Bool("requested_mme_present", item.HasMMEUEID), zap.Uint32("requested_enb_ue_id", item.ENBUEID), zap.Bool("requested_enb_present", item.HasENBUEID), zap.Uint32("resolved_mme_ue_id", resolvedMME), zap.Uint32("resolved_enb_ue_id", resolvedENB), zap.Uint64("binding_generation", generation), zap.String("match_outcome", outcome), zap.String("mutation_action", action), zap.Bool("acknowledgement_included", acknowledged))
 	}
@@ -473,6 +476,7 @@ func (s *Server) handleENBReset(remoteAddr string) {
 				zap.Bool("s11_delete_required", false))
 			s.persistUERecoverySnapshot(ue, models.RecoveryStateDisconnected, "ENB_RESET")
 			s.armReachabilityForIdle(ue, "enb-reset")
+			s.settleDeferredDDNPaging(ue, "enb-reset")
 			s.failCreateBearersWaitingForLinkedBearer(ue, 94, "s1_reset")
 			preserved++
 			continue

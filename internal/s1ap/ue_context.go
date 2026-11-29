@@ -190,6 +190,9 @@ func (s *Server) handleUEContextReleaseComplete(remoteAddr string, p *pdu.PDU, i
 	if !ok {
 		return
 	}
+	// Resolve a DDN accepted while this release was in progress, whichever
+	// branch below handles the Release Complete.
+	defer s.settleDeferredDDNPaging(ue, "ue-context-release-complete")
 	s.logPostICSDebugWindow(ue, "ue_context_release_complete",
 		zap.String("remote", remoteAddr))
 

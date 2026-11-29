@@ -97,6 +97,11 @@ const (
 	DDNPagingCompleted        DDNPagingStatus = "completed"
 	DDNPagingTimedOut         DDNPagingStatus = "timed-out"
 	DDNPagingFailed           DDNPagingStatus = "failed"
+
+	// DDNPagingDeferred: DDN accepted while the S1 release is in progress
+	// (S-GW already idle after Release Access Bearers); paging starts once the
+	// UE is ECM-IDLE.
+	DDNPagingDeferred DDNPagingStatus = "deferred-until-idle"
 )
 
 // SGsPagingContext tracks one outstanding SGsAP-PAGING-REQUEST from the VLR
