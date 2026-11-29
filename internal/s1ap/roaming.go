@@ -121,6 +121,38 @@ func (s *Server) sendAIRForUE(ue *uecontext.Context) error {
 	return s.s6a.SendAIR(imsi, visited, id)
 }
 
+// resyncS6aClient sends an AIR carrying Re-Synchronization-Info.
+type resyncS6aClient interface {
+	SendResynchronizationAIR(imsi string, plmn [3]byte, mmeUEID uint32, resync []byte) error
+	SendResynchronizationAIRToHSS(req roaming.S6aRequest, mmeUEID uint32, resync []byte) error
+}
+
+// sendResynchronizationAIRForUE is sendAIRForUE with RAND || AUTS
+// (TS 29.272 §7.3.15), on the same home or roaming route.
+func (s *Server) sendResynchronizationAIRForUE(ue *uecontext.Context, resync []byte) error {
+	client, ok := s.s6a.(resyncS6aClient)
+	if !ok {
+		return fmt.Errorf("s6a: client cannot send re-synchronisation AIR")
+	}
+	req, routed := s.routedS6aRequest(ue)
+	ue.Lock()
+	id, imsi := ue.MMEUES1APID, ue.IMSI
+	ue.Unlock()
+	if s.roamingConfigured {
+		if !routed {
+			return fmt.Errorf("roaming: missing verified S6a destination")
+		}
+		return client.SendResynchronizationAIRToHSS(req, id, resync)
+	}
+	encoded, err := ies.EncodePLMN(s.nfCfg.MCC, s.nfCfg.MNC)
+	if err != nil {
+		return err
+	}
+	var visited [3]byte
+	copy(visited[:], encoded)
+	return client.SendResynchronizationAIR(imsi, visited, id, resync)
+}
+
 func (s *Server) sendULRForUE(ue *uecontext.Context) error {
 	req, ok := s.routedS6aRequest(ue)
 	ue.Lock()

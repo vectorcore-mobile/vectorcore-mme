@@ -319,6 +319,10 @@ type Context struct {
 	RAND []byte
 	XRES []byte
 	AUTN []byte
+	// AuthResyncAttempts counts consecutive synch failures (EMM cause #21)
+	// answered with an HSS re-synchronisation; a further one is rejected
+	// (TS 24.301 §5.4.2.7 item e, NOTE 3).
+	AuthResyncAttempts uint8
 
 	// Last known TAI
 	TAI *emm.TAI

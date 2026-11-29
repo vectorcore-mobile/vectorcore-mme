@@ -30,7 +30,7 @@ func TestBuildAIRUsesConfiguredRoutingAndRequestedVectors(t *testing.T) {
 		zap.NewNop(),
 	)
 
-	msg := h.buildAIR("sid", "001010123456789", [3]byte{0x00, 0xf1, 0x10}, "hss.remote.net", "remote.net")
+	msg := h.buildAIR("sid", "001010123456789", [3]byte{0x00, 0xf1, 0x10}, "hss.remote.net", "remote.net", nil)
 
 	hostAVP := findAVP(msg, avp.DestinationHost)
 	if hostAVP == nil {
@@ -77,7 +77,7 @@ func TestBuildAIROmitsDestinationHostForRelay(t *testing.T) {
 		zap.NewNop(),
 	)
 
-	msg := h.buildAIR("sid", "001010123456789", [3]byte{0x00, 0xf1, 0x10}, "", "remote.net")
+	msg := h.buildAIR("sid", "001010123456789", [3]byte{0x00, 0xf1, 0x10}, "", "remote.net", nil)
 
 	if findAVP(msg, avp.DestinationHost) != nil {
 		t.Fatal("Destination-Host present, want omitted")

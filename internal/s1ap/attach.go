@@ -647,11 +647,7 @@ func (s *Server) processEMM(ue *uecontext.Context, result *nas.DecodeResult, att
 		return s.processAuthResponse(ue, result.Inner, log)
 
 	case emm.MsgAuthenticationFailure:
-		log.Warn("s1ap: Authentication Failure from UE")
-		rejectPDU := emm.EncodeAttachReject(emm.CauseMACFailure)
-		s.sendDownlinkNASTransport(enbAddr, mmeUEID, enbUEID, rejectPDU)
-		s.ueManager.Remove(ue)
-		return nil
+		return s.processAuthFailure(ue, result.Inner, log)
 
 	case emm.MsgSecurityModeComplete:
 		return s.processSMCComplete(ue, result.Inner, log)
@@ -823,6 +819,13 @@ func (s *Server) processAuthResponse(ue *uecontext.Context, body []byte, log *za
 	}
 
 	ue.Lock()
+	if ue.AttachStep != uecontext.AttachStepWaitingAuthResp {
+		step := ue.AttachStep
+		ue.Unlock()
+		log.Warn("s1ap: Authentication Response without an outstanding Authentication Request; ignored",
+			zap.Uint8("attach_step", step))
+		return nil
+	}
 	xres := ue.XRES
 	kasme := ue.KASME
 	ueCap := ue.UENetworkCapability
@@ -837,12 +840,15 @@ func (s *Server) processAuthResponse(ue *uecontext.Context, body []byte, log *za
 	}
 
 	if !security.VerifyRES(xres, ar.RES) {
+		// TS 24.301 §5.4.2.4: an invalid RES ends the procedure with
+		// Authentication Reject, not an Attach Reject.
 		log.Warn("s1ap: Authentication Response: RES mismatch", zap.Uint32("mme_ue_id", mmeUEID))
-		rejectPDU := emm.EncodeAttachReject(emm.CauseMACFailure)
-		s.sendDownlinkNASTransport(enbAddr, mmeUEID, enbUEID, rejectPDU)
-		s.ueManager.Remove(ue)
+		s.rejectAuthentication(ue, "res_mismatch", log)
 		return nil
 	}
+	ue.Lock()
+	ue.AuthResyncAttempts = 0
+	ue.Unlock()
 	s.confirmAuthenticatedIdentityOwnership(ue, log)
 
 	// Select algorithms based on UE capability and network preference

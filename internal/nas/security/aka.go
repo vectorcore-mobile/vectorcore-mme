@@ -23,6 +23,11 @@ type AKAVector struct {
 
 // VerifyRES checks the UE's RES against XRES from the HSS.
 func VerifyRES(xres, res []byte) bool {
+	// XRES is 4..16 octets (TS 33.102 §6.3.2). Without one there is no
+	// challenge to answer; hmac.Equal(nil, empty) would otherwise be true.
+	if len(xres) < 4 || len(xres) > 16 {
+		return false
+	}
 	return hmac.Equal(xres, res)
 }
 

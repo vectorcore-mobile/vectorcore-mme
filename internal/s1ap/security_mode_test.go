@@ -14,6 +14,7 @@ import (
 	"github.com/vectorcore/mme/internal/nas/security"
 	"github.com/vectorcore/mme/internal/s1ap/ies"
 	"github.com/vectorcore/mme/internal/s1ap/pdu"
+	"github.com/vectorcore/mme/internal/uecontext"
 )
 
 func TestProcessAuthResponseSecurityModeCommandUsesDLCountZero(t *testing.T) {
@@ -30,6 +31,7 @@ func TestProcessAuthResponseSecurityModeCommandUsesDLCountZero(t *testing.T) {
 	xres := []byte{0x4b, 0x92, 0x4f, 0x5c, 0xaf, 0xf8, 0x78, 0xa9}
 	ue.Lock()
 	ue.XRES = append([]byte(nil), xres...)
+	ue.AttachStep = uecontext.AttachStepWaitingAuthResp
 	ue.KASME = make([]byte, 32)
 	ue.UENetworkCapability = []byte{0xf0, 0x70}
 	ue.Unlock()
@@ -88,6 +90,7 @@ func TestProcessAuthResponseSecurityModeCommandOmitsHashMMEOnAttach(t *testing.T
 	initialAttach := mustHexForS1AP(t, "21170876eb9d010741010bf613513400140ac000000502f07000050201d011d191e0")
 	ue.Lock()
 	ue.XRES = append([]byte(nil), xres...)
+	ue.AttachStep = uecontext.AttachStepWaitingAuthResp
 	ue.KASME = append([]byte(nil), kasme...)
 	ue.UENetworkCapability = []byte{0xf0, 0x70}
 	ue.InitialAttachRequestNAS = append([]byte(nil), initialAttach...)
@@ -141,6 +144,7 @@ func TestProcessAuthResponseSecurityModeCommandNormalizesRealUECapability(t *tes
 	initialAttach := mustHexForS1AP(t, "0741620bf61351347fa601c100da0805f0f0e0e01d00320201d031272c8080211001010010810600000000830600000000000100000300000c00000d000007000008000009000012005213513400015c4108310375607e901103575892200b6014205230200002c00480400800021f00040260045d0103e0c1")
 	ue.Lock()
 	ue.XRES = append([]byte(nil), xres...)
+	ue.AttachStep = uecontext.AttachStepWaitingAuthResp
 	ue.KASME = append([]byte(nil), kasme...)
 	ue.UENetworkCapability = mustHexForS1AP(t, "f0f0e0e01d")
 	ue.InitialAttachRequestNAS = append([]byte(nil), initialAttach...)
@@ -174,6 +178,7 @@ func TestProcessAuthResponseSecurityModeCommandUsesStoredNASKSI(t *testing.T) {
 	kasme := mustHexForS1AP(t, "ed5ad878b984563b23b013fc9ba344f827a2ac0b27398ff8ee4030f297a1f4b6")
 	ue.Lock()
 	ue.XRES = append([]byte(nil), xres...)
+	ue.AttachStep = uecontext.AttachStepWaitingAuthResp
 	ue.KASME = append([]byte(nil), kasme...)
 	ue.UENetworkCapability = []byte{0xf0, 0x70}
 	ue.NASKSI = 5
@@ -207,6 +212,7 @@ func TestProcessAuthResponseProtectedAttachFiveByteReplayNoHashMME(t *testing.T)
 	kasme := mustHexForS1AP(t, "dace988497fb805cb9fc3c4e0b89e3949c97ec9404207cfa8b566122ed2e3249")
 	ue.Lock()
 	ue.XRES = append([]byte(nil), xres...)
+	ue.AttachStep = uecontext.AttachStepWaitingAuthResp
 	ue.KASME = append([]byte(nil), kasme...)
 	ue.UENetworkCapability = mustHexForS1AP(t, "f0f0c04009")
 	ue.MSNetworkCapability = mustHexForS1AP(t, "65a07e")
