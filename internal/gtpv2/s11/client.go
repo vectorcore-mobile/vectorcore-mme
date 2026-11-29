@@ -33,6 +33,19 @@ type ResultHandler interface {
 	HandleDeleteBearerRequest(peer string, req *gtpv2.DeleteBearerRequest)
 }
 
+// DeleteBearerFailureHandler is optionally implemented by the ResultHandler
+// to learn that a Delete Bearer Command failed (TS 29.274 §7.2.17.2).
+// mmeUEID and ebis come from the command; they are zero/nil when the
+// indication matches no outstanding command.
+type DeleteBearerFailureHandler interface {
+	HandleDeleteBearerFailureIndication(peer string, mmeUEID uint32, ebis []uint8, fi *gtpv2.DeleteBearerFailureIndication)
+}
+
+// deleteBearerCommandTTL bounds how long an unanswered Delete Bearer Command
+// is remembered. Its answer is a triggered Delete Bearer Request or a Delete
+// Bearer Failure Indication; the client does not retransmit.
+var deleteBearerCommandTTL = 30 * time.Second
+
 // PeerTEIDResolver is optionally implemented by the ResultHandler. It maps
 // the MME's local S11 TEID to the S-GW's TEID for the header of a response
 // the client sends on its own (TS 29.274 §5.5.1), returning 0 when unknown.
@@ -54,6 +67,7 @@ type pending struct {
 	lastS11Proc   string
 	transactionID string
 	sentAt        time.Time
+	ebis          []uint8
 }
 
 // Client is the S11 GTPv2-C UDP client. One per MME process.
@@ -68,6 +82,7 @@ type Client struct {
 	pendingMBR sync.Map // seqNum uint32 → pending
 	pendingDSR sync.Map // seqNum uint32 → pending
 	pendingRAB sync.Map // seqNum uint32 → pending
+	pendingDBC sync.Map // command seqNum uint32 → pending
 
 	// contactedSGW records S-GW addresses sent a Create Session Request by
 	// this run, so only the first one carries the Recovery IE.
@@ -251,6 +266,44 @@ func (c *Client) SendRABR(mmeUEID uint32, req *gtpv2.ReleaseAccessBearersRequest
 		zap.String("last_s11_procedure", req.LastS11Procedure),
 		zap.String("transaction_id", req.TransactionID))
 	metrics.S11MessagesTotal.WithLabelValues("rabr", "sent").Inc()
+	return seq, nil
+}
+
+// SendDeleteBearerCommand sends a Delete Bearer Command (TS 29.274
+// §7.2.17.1) with a Command sequence number. The S-GW answers with a Delete
+// Bearer Request carrying the same sequence number, delivered to
+// HandleDeleteBearerRequest, or with a Delete Bearer Failure Indication.
+func (c *Client) SendDeleteBearerCommand(cmd *gtpv2.DeleteBearerCommand) (uint32, error) {
+	if len(cmd.Bearers) == 0 {
+		return 0, fmt.Errorf("s11: Delete Bearer Command without bearers")
+	}
+	seq := gtpv2.CommandSeq(c.nextSeq())
+	buf := cmd.Encode(seq)
+	ebis := cmd.EBIs()
+	c.pendingDBC.Store(seq, pending{mmeUEID: cmd.MMEUEID, peer: cmd.SGWAddress, requestTEID: cmd.SGWC_TEID, ebis: ebis, sentAt: time.Now()})
+	if err := c.send(buf, cmd.SGWAddress); err != nil {
+		c.pendingDBC.Delete(seq)
+		metrics.S11MessagesTotal.WithLabelValues("delete_bearer_cmd", "send_error").Inc()
+		return 0, err
+	}
+	time.AfterFunc(deleteBearerCommandTTL, func() {
+		if v, ok := c.pendingDBC.LoadAndDelete(seq); ok {
+			p := v.(pending)
+			c.log.Warn("s11: Delete Bearer Command unanswered",
+				zap.Uint32("mme_ue_id", p.mmeUEID),
+				zap.Uint32("seq", seq),
+				zap.Uint8s("ebis", p.ebis))
+			metrics.S11MessagesTotal.WithLabelValues("delete_bearer_cmd", "timeout").Inc()
+		}
+	})
+	c.log.Info("s11: Delete Bearer Command sent",
+		zap.Uint32("mme_ue_id", cmd.MMEUEID),
+		zap.String("peer", cmd.SGWAddress),
+		zap.Uint32("sgw_s11_teid", cmd.SGWC_TEID),
+		zap.Uint32("seq", seq),
+		zap.Uint8s("ebis", ebis),
+		zap.String("reason", cmd.Reason))
+	metrics.S11MessagesTotal.WithLabelValues("delete_bearer_cmd", "sent").Inc()
 	return seq, nil
 }
 
@@ -573,6 +626,17 @@ func (c *Client) dispatchMessage(msg *gtpv2.Message, pkt []byte, remote *net.UDP
 			zap.Uint32("seq", req.SeqNum),
 			zap.Uint32("teid", req.TEID),
 			zap.Uint8s("ebis", req.EBIs))
+		if req.SeqNum&gtpv2.CommandSeqFlag != 0 {
+			if v, ok := c.pendingDBC.LoadAndDelete(req.SeqNum); ok {
+				p := v.(pending)
+				c.log.Info("s11: Delete Bearer Request triggered by Delete Bearer Command",
+					zap.Uint32("mme_ue_id", p.mmeUEID),
+					zap.Uint32("seq", req.SeqNum),
+					zap.Uint8s("command_ebis", p.ebis),
+					zap.Uint8s("ebis", req.EBIs))
+				metrics.S11MessagesTotal.WithLabelValues("delete_bearer_cmd", "accepted").Inc()
+			}
+		}
 		if c.handler == nil {
 			resp := gtpv2.EncodeDeleteBearerResponse(c.rejectHeaderTEID(req.TEID), req.SeqNum, gtpv2.CauseServiceNotSupported, req.EBIs)
 			_, _ = c.conn.WriteToUDP(resp, remote)
@@ -580,6 +644,9 @@ func (c *Client) dispatchMessage(msg *gtpv2.Message, pkt []byte, remote *net.UDP
 			return
 		}
 		c.handler.HandleDeleteBearerRequest(remote.String(), req)
+
+	case gtpv2.MsgDeleteBearerFailureIndication:
+		c.handleDeleteBearerFailureIndication(msg, pkt, remote)
 
 	case gtpv2.MsgDeleteSessionResponse:
 		v, ok := c.pendingDSR.LoadAndDelete(msg.SeqNum)
@@ -654,6 +721,33 @@ func (c *Client) dispatchMessage(msg *gtpv2.Message, pkt []byte, remote *net.UDP
 
 	default:
 		c.log.Debug("s11: unexpected message type", zap.Uint8("type", msg.Type))
+	}
+}
+
+func (c *Client) handleDeleteBearerFailureIndication(msg *gtpv2.Message, pkt []byte, remote *net.UDPAddr) {
+	fi, decErr := gtpv2.DecodeDeleteBearerFailureIndication(msg)
+	if decErr != nil {
+		c.log.Warn("s11: Delete Bearer Failure Indication decode error",
+			zap.String("remote", remote.String()),
+			zap.Uint32("seq", msg.SeqNum),
+			zap.String("raw_hex", hex.EncodeToString(pkt)),
+			zap.Error(decErr))
+		metrics.S11MessagesTotal.WithLabelValues("delete_bearer_cmd", "decode_error").Inc()
+		return
+	}
+	v, ok := c.pendingDBC.LoadAndDelete(fi.SeqNum)
+	var p pending
+	if ok {
+		p = v.(pending)
+	} else {
+		c.log.Warn("s11: Delete Bearer Failure Indication for unknown seq",
+			zap.String("remote", remote.String()),
+			zap.Uint32("seq", fi.SeqNum),
+			zap.Uint8("cause", fi.Cause))
+	}
+	metrics.S11MessagesTotal.WithLabelValues("delete_bearer_cmd", "failed").Inc()
+	if h, ok := c.handler.(DeleteBearerFailureHandler); ok {
+		h.HandleDeleteBearerFailureIndication(remote.String(), p.mmeUEID, p.ebis, fi)
 	}
 }
 

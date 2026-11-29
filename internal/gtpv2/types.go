@@ -7,28 +7,30 @@ import "errors"
 
 // Message type codes (TS 29.274 Table 6.1-1).
 const (
-	MsgEchoRequest                  uint8 = 1
-	MsgEchoResponse                 uint8 = 2
-	MsgCreateSessionRequest         uint8 = 32
-	MsgCreateSessionResponse        uint8 = 33
-	MsgModifyBearerRequest          uint8 = 34
-	MsgModifyBearerResponse         uint8 = 35
-	MsgDeleteSessionRequest         uint8 = 36
-	MsgDeleteSessionResponse        uint8 = 37
-	MsgCreateBearerRequest          uint8 = 95
-	MsgCreateBearerResponse         uint8 = 96
-	MsgUpdateBearerRequest          uint8 = 97
-	MsgUpdateBearerResponse         uint8 = 98
-	MsgDeleteBearerRequest          uint8 = 99
-	MsgDeleteBearerResponse         uint8 = 100
-	MsgDownlinkDataNotification     uint8 = 176
-	MsgDownlinkDataNotificationAck  uint8 = 177
-	MsgDownlinkDataNotificationFail uint8 = 178
-	MsgReleaseAccessBearersRequest  uint8 = 170
-	MsgReleaseAccessBearersResponse uint8 = 171
-	MsgContextRequest               uint8 = 130
-	MsgContextResponse              uint8 = 131
-	MsgContextAcknowledge           uint8 = 132
+	MsgEchoRequest                   uint8 = 1
+	MsgEchoResponse                  uint8 = 2
+	MsgCreateSessionRequest          uint8 = 32
+	MsgCreateSessionResponse         uint8 = 33
+	MsgModifyBearerRequest           uint8 = 34
+	MsgModifyBearerResponse          uint8 = 35
+	MsgDeleteSessionRequest          uint8 = 36
+	MsgDeleteSessionResponse         uint8 = 37
+	MsgCreateBearerRequest           uint8 = 95
+	MsgCreateBearerResponse          uint8 = 96
+	MsgUpdateBearerRequest           uint8 = 97
+	MsgUpdateBearerResponse          uint8 = 98
+	MsgDeleteBearerCommand           uint8 = 66
+	MsgDeleteBearerFailureIndication uint8 = 67
+	MsgDeleteBearerRequest           uint8 = 99
+	MsgDeleteBearerResponse          uint8 = 100
+	MsgDownlinkDataNotification      uint8 = 176
+	MsgDownlinkDataNotificationAck   uint8 = 177
+	MsgDownlinkDataNotificationFail  uint8 = 178
+	MsgReleaseAccessBearersRequest   uint8 = 170
+	MsgReleaseAccessBearersResponse  uint8 = 171
+	MsgContextRequest                uint8 = 130
+	MsgContextResponse               uint8 = 131
+	MsgContextAcknowledge            uint8 = 132
 )
 
 // IE type codes (TS 29.274 Table 8.1-1, selected subset).

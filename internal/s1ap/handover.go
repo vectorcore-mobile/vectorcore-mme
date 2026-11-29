@@ -617,6 +617,7 @@ func (s *Server) handleHandoverNotify(remoteAddr string, p *pdu.PDU, ieList []pd
 	ue.ENBGlobalID = tgtAddr
 	applyPathSwitchBearersLocked(ue, switched)
 	markHONotAdmittedBearersLocked(ue, notAdmitted)
+	deleteCmds, notDeleted := s.deleteBearerCommandsLocked(ue, notAdmitted, "s1_ho_not_admitted")
 	ue.HOState = uecontext.HOStateNone
 	ue.HOSrcENBAddr = ""
 	ue.HOSrcENBS1APID = 0
@@ -643,8 +644,13 @@ func (s *Server) handleHandoverNotify(remoteAddr string, p *pdu.PDU, ieList []pd
 	}
 	log = log.With(zap.Uint8s("switched_erab_ids", switchedEBIs), zap.Int("session_count", len(mbrReqs)))
 	if len(notAdmitted) > 0 {
-		log.Warn("s1ap: HandoverNotify: E-RABs not admitted by target remain without a radio bearer",
-			zap.Uint8s("not_admitted_erab_ids", notAdmitted))
+		log.Warn("s1ap: HandoverNotify: E-RABs not admitted by target; deactivating dedicated bearers",
+			zap.Uint8s("not_admitted_erab_ids", notAdmitted),
+			zap.Int("delete_bearer_commands", len(deleteCmds)))
+	}
+	if len(notDeleted) > 0 {
+		log.Warn("s1ap: HandoverNotify: not-admitted E-RABs left without a radio bearer (default bearer, unknown or no S11 session)",
+			zap.Uint8s("erab_ids", notDeleted))
 	}
 	if len(unresolved) > 0 {
 		log.Warn("s1ap: HandoverNotify: no S11 session for admitted E-RABs; downlink not switched",
@@ -657,6 +663,7 @@ func (s *Server) handleHandoverNotify(remoteAddr string, p *pdu.PDU, ieList []pd
 	// forwarded until then.
 	s.sendSessionMBRs(mmeUEID, "honotify", mbrReqs, hoNotifyMBRTimeout, func(results []sessionMBRResult) {
 		s.finishHandoverNotify(ue, mmeUEID, srcAddr, srcENBUEID, results, len(unresolved), log)
+		s.sendDeleteBearerCommands(deleteCmds, log)
 	})
 }
 
@@ -665,8 +672,7 @@ func (s *Server) handleHandoverNotify(remoteAddr string, p *pdu.PDU, ieList []pd
 var hoNotifyMBRTimeout = 5 * time.Second
 
 // finishHandoverNotify runs once every session MBR has an outcome. The UE is
-// on the target either way; failed sessions are reported and left for
-// MME-initiated bearer deactivation.
+// on the target either way; failed sessions are reported only.
 func (s *Server) finishHandoverNotify(ue *uecontext.Context, mmeUEID uint32, srcAddr string, srcENBUEID uint32, results []sessionMBRResult, unresolved int, log *zap.Logger) {
 	failed := unresolved
 	for _, r := range results {
