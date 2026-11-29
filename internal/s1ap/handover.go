@@ -862,6 +862,25 @@ func encodeHOERABList(b *BearerInfo) ([]byte, error) {
 	return ow.Bytes(), nil
 }
 
+// handoverUESecurityCapabilities returns the EEA and EIA octets for the
+// Handover Request's UE Security Capabilities IE (TS 36.413 §9.2.1.40). They
+// are the UE's own capabilities, so the target eNB can pick an AS algorithm
+// it supports (TS 33.401 §7.2.4.2.2); Initial Context Setup echoes the same
+// UE network capability bytes. Without a stored capability, the algorithms in
+// use are advertised so the target can at least keep the current ones.
+func handoverUESecurityCapabilities(ueNetCap []byte, encAlg, intAlg uint8) (eea, eia uint8) {
+	if len(ueNetCap) >= 2 {
+		return ueNetCap[0], ueNetCap[1]
+	}
+	if encAlg <= 7 {
+		eea = 1 << (7 - encAlg)
+	}
+	if intAlg <= 7 {
+		eia = 1 << (7 - intAlg)
+	}
+	return eea, eia
+}
+
 // sendHandoverRequest sends an S1AP Handover Request to the target eNB.
 func (s *Server) sendHandoverRequest(
 	targetAddr string,
@@ -889,11 +908,7 @@ func (s *Server) sendHandoverRequest(
 	}
 	secCtxValue := encodeSecurityContextIE(nh, ncc)
 
-	// UESecurityCapabilities: extract EEA/EIA bytes from stored UE network capability.
-	// Byte 0 of UE network capability is the EEA octet; byte 1 is the EIA octet.
-	var encAlgsByte, intAlgsByte uint8
-	encAlgsByte = 1 << (7 - encAlg) // bit for the selected algorithm (EEA0=bit7, EEA1=bit6, EEA2=bit5)
-	intAlgsByte = 1 << (7 - intAlg) // bit for the selected algorithm
+	encAlgsByte, intAlgsByte := handoverUESecurityCapabilities(ueNetCap, encAlg, intAlg)
 
 	ieList := []pdu.ProtocolIE{
 		{ID: pdu.IEMMEUES1APID, Criticality: aper.CriticalityReject, Value: ies.EncodeMMEUEApID(mmeUEID)},
