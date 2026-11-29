@@ -231,14 +231,20 @@ func (s *Server) handleIdleTAUMessage(tempUE *uecontext.Context, tai *ies.TAI, n
 		return
 	}
 
-	// Remove temp context before updating the real UE
-	s.ueManager.Remove(tempUE)
-
 	// Update UE context with new S1AP IDs, TAI, and state.
 	// ECMConnected must be set here: the Initial UE Message opened a new S1 connection
 	// so the UE is physically connected even before TAU Accept is sent. Without this,
 	// handleDisconnect silently skips the UE (ECMIdle guard) and the S11 session leaks.
 	ue.Lock()
+	if detachClaimedLocked(ue) {
+		emmState := ue.EMMState
+		ue.Unlock()
+		log.Warn("nas: idle TAU: UE already being detached; rejecting as implicitly detached",
+			zap.Stringer("emm_state", emmState))
+		s.sendTAUReject(tempMmeUEID, emm.CauseImplicitlyDetached)
+		s.releaseRejectedUE(tempUE, ies.CauseNASNormalRelease)
+		return
+	}
 	oldENBUEID := ue.ENBS1APID
 	oldENBAddr := ue.ENBGlobalID
 	oldBindingGeneration := ue.S1BindingGeneration
@@ -278,6 +284,8 @@ func (s *Server) handleIdleTAUMessage(tempUE *uecontext.Context, tai *ies.TAI, n
 	mmeUEID := ue.MMEUES1APID
 	newBindingGeneration := ue.S1BindingGeneration
 	ue.Unlock()
+	// The temporary context only carried the S1AP IDs.
+	s.ueManager.Remove(tempUE)
 
 	if s.rejectTAUIfAccessRestricted(ue, log) {
 		return

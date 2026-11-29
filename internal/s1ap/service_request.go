@@ -252,6 +252,14 @@ func (s *Server) handleServiceRequest(
 
 	// Transfer S1AP context from tempUE to the real UE.
 	realUE.Lock()
+	if detachClaimedLocked(realUE) {
+		emmState := realUE.EMMState
+		realUE.Unlock()
+		log.Warn("s1ap: ServiceRequest: UE already being detached; rejecting as implicitly detached",
+			zap.Stringer("emm_state", emmState))
+		reject(emm.CauseImplicitlyDetached)
+		return
+	}
 	realUE.StopTimer(uecontext.TimerT3413)
 	oldENBUEID := realUE.ENBS1APID
 	oldENBAddr := realUE.ENBGlobalID
@@ -502,9 +510,20 @@ func (s *Server) resumeIdleUEFromInitialUE(
 	tempUE.Lock()
 	enbUEID := tempUE.ENBS1APID
 	enbAddr := tempUE.ENBGlobalID
+	tempMmeUEID := tempUE.MMEUES1APID
 	tempUE.Unlock()
 
 	realUE.Lock()
+	if detachClaimedLocked(realUE) {
+		emmState := realUE.EMMState
+		realUE.Unlock()
+		log.Warn("s1ap: Extended Service Request: UE already being detached; rejecting as implicitly detached",
+			zap.Stringer("emm_state", emmState))
+		s.sendServiceReject(tempMmeUEID, enbUEID, enbAddr, emm.CauseImplicitlyDetached)
+		s.releaseRejectedUE(tempUE, ies.CauseNASNormalRelease)
+		metrics.NASProceduresTotal.WithLabelValues("ExtendedServiceRequest", "reject").Inc()
+		return
+	}
 	realUE.StopTimer(uecontext.TimerT3413)
 	releasePending := realUE.S1ReleasePending
 	releaseENBID := realUE.S1ReleaseENBID

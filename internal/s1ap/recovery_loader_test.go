@@ -213,6 +213,11 @@ func TestHandleIdleTAUMessage_RecoversUEFromPersistedStoreOnGUTIMiss(t *testing.
 	guti := &emm.GUTI{PLMN: [3]byte{0x00, 0xF1, 0x10}, MMEGI: 1, MMEC: 1, MTMSI: 0x1357}
 	gutiStr := uecontext.SerialiseGUTI(guti)
 	rec := testGUTIRecord("001010000000077", gutiStr, models.RecoveryStateDisconnected)
+	// A disconnected UE persisted with its reachability deadline still ahead.
+	// Without one, recovery correctly treats the record as stale and starts
+	// implicit detach, which would race this TAU.
+	reachableUntil := time.Now().UTC().Add(time.Hour)
+	rec.MobileReachableDeadline = &reachableUntil
 	// NASIntegrityAlg/NASCipheringAlg = 1 (EIA1/EEA1, SNOW 3G): this test
 	// exercises the real, encrypted+integrity-protected TAU Accept encode
 	// path with a genuinely derived (non-null) key, which is exactly the

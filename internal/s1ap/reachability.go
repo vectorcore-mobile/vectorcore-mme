@@ -97,6 +97,17 @@ func (s *Server) RestoreReachability(ue *uecontext.Context, rec models.UERecover
 	ue.Unlock()
 }
 
+// detachClaimedLocked reports whether a detach (implicit detach terminal
+// cleanup, or any other) has claimed the UE. An Initial UE procedure (idle
+// TAU, Service Request) must then not revive the context: the cleanup will
+// delete its sessions and remove it. The check belongs in the same critical
+// section that rebinds the UE, so the claim cannot slip in between.
+func detachClaimedLocked(ue *uecontext.Context) bool {
+	return ue.ImplicitDetachCleanupStarted ||
+		ue.EMMState == emm.StateDeregisteredInitiated ||
+		ue.EMMState == emm.StateDeregistered
+}
+
 // refreshReachability records authenticated UE activity. The selected policy
 // follows TS 23.401 §4.3.5: supervision is active in ECM-IDLE only. Connected
 // UEs cannot age into implicit detach merely because they are busy for a long
