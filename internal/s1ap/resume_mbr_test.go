@@ -218,24 +218,6 @@ func TestResumeMBRContextNotFoundReactivatesIMS(t *testing.T) {
 	}
 }
 
-// V2b: a lost primary session is not disconnected here (no PDN would be
-// left); it stays for the restart handling.
-func TestResumeMBRContextNotFoundOnPrimaryKeepsIt(t *testing.T) {
-	const addr = "10.10.96.3:36412"
-	srv, mock, ue, ch := newV2ResumeFixture(t, addr)
-
-	sendResumeICSResponse(srv, ue, addr, []uint8{5, 6, 7}, nil)
-	answerMBR(srv, ue, mock.mbrFor(t, v1InternetS11), gtpv2.CauseContextNotFound)
-	answerMBR(srv, ue, mock.mbrFor(t, v1IMSS11), gtpv2.CauseRequestAccepted)
-
-	if _, _, ok := nextESMDeactivate(t, ch, 150*time.Millisecond); ok {
-		t.Fatal("primary PDN was deactivated")
-	}
-	if p, ok := pdnByAPN(ue, "internet"); !ok || pdnDisconnectInProgress(&p) {
-		t.Fatalf("primary PDN %+v, want kept", p)
-	}
-}
-
 // V2b: IMS activation Modify Bearer answered Context Not Found.
 func TestIMSActivationMBRContextNotFoundReactivatesIMS(t *testing.T) {
 	const addr = "10.10.96.4:36412"

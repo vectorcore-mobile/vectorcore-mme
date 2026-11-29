@@ -102,9 +102,11 @@ func ebiIn(ebis []uint8, ebi uint8) bool {
 // handleResumeMBRResults marks the resumed PDNs ready, and releases a
 // secondary PDN whose session the S-GW no longer has with Deactivate EPS
 // Bearer Context Request, cause #39 "reactivation requested", so the UE
-// re-establishes it (TS 24.301 §6.4.4.2).
+// re-establishes it (TS 24.301 §6.4.4.2). A lost primary PDN session
+// detaches the UE with "re-attach required".
 func (s *Server) handleResumeMBRResults(ue *uecontext.Context, kind string, results []sessionMBRResult, log *zap.Logger) {
 	var lost []uint8
+	primaryLost := false
 	ue.Lock()
 	for _, res := range results {
 		for _, pdn := range sortedPDNContextsLocked(ue) {
@@ -124,8 +126,9 @@ func (s *Server) handleResumeMBRResults(ue *uecontext.Context, kind string, resu
 				}
 			case resumeMBRSessionLost(res, pdn.DefaultEBI):
 				if pdn.DefaultEBI == ue.DefaultEBI {
-					log.Warn("s1ap: resume Modify Bearer: primary PDN session not found at S-GW",
+					log.Warn("s1ap: resume Modify Bearer: primary PDN session not found at S-GW (e.g. S-GW restart)",
 						zap.String("kind", kind), zap.String("apn", pdn.APN), zap.Uint8("ebi", pdn.DefaultEBI))
+					primaryLost = true
 					continue
 				}
 				pdn.ModifyBearerAccepted = false
@@ -139,6 +142,14 @@ func (s *Server) handleResumeMBRResults(ue *uecontext.Context, kind string, resu
 		}
 	}
 	ue.Unlock()
+	if primaryLost {
+		// The primary PDN owns the UE-level session and cannot be released
+		// on its own: detach with "re-attach required", which deletes every
+		// session, the lost secondary ones included.
+		if s.detachUEByNetwork(ue, kind+"_primary_context_not_found", log) {
+			return
+		}
+	}
 	for _, ebi := range lost {
 		s.disconnectPDNByNetworkWithCause(ue, ebi, esm.ESMCauseReactivationRequested, kind+"_modify_bearer_context_not_found", log)
 	}

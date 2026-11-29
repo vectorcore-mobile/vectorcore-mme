@@ -8,6 +8,11 @@ const (
 	DetachTypeNormal     uint8 = 0x01 // EPS detach
 	DetachTypeIMSIDetach uint8 = 0x02
 	DetachTypeEPSAndIMSI uint8 = 0x03
+
+	// Network-to-UE detach types (TS 24.301 §9.9.3.7).
+	NetworkDetachTypeReattachRequired    uint8 = 0x01
+	NetworkDetachTypeReattachNotRequired uint8 = 0x02
+	NetworkDetachTypeIMSIDetach          uint8 = 0x03
 )
 
 // DetachRequest holds the decoded NAS Detach Request (from UE).

@@ -21,8 +21,9 @@ type unservedBearerPlan struct {
 	// (MME-initiated dedicated bearer deactivation, TS 23.401 §5.4.4.2).
 	deleteCommands []*gtpv2.DeleteBearerCommand
 	// primaryLost is set when the primary PDN's default bearer is among them.
-	// It is not disconnected: the UE-level session state belongs to it and it
-	// may be the last PDN connection, which would need a network detach.
+	// It cannot be disconnected on its own (the UE-level session state belongs
+	// to it and it may be the last PDN connection), so the UE is detached by
+	// the network with "re-attach required".
 	primaryLost bool
 	// skipped are bearers left alone (unknown, already being deleted, or
 	// without an S11 session for a Delete Bearer Command).
@@ -92,7 +93,11 @@ func (s *Server) executeUnservedBearerPlan(ue *uecontext.Context, plan unservedB
 	}
 	log = log.With(zap.String("unserved_reason", reason))
 	if plan.primaryLost {
-		log.Warn("s1ap: primary PDN default bearer lost service; not disconnected (UE-level session, possibly the last PDN)")
+		// The detach deletes every PDN session; the rest of the plan is moot.
+		if s.detachUEByNetwork(ue, reason+"_primary_lost", log) {
+			return
+		}
+		log.Warn("s1ap: primary PDN default bearer lost service; UE not detachable now, left as is")
 	}
 	if len(plan.skipped) > 0 {
 		log.Warn("s1ap: unserved bearers left without a radio bearer", zap.Uint8s("ebis", plan.skipped))

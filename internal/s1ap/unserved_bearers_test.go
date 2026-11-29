@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/vectorcore/mme/internal/gtpv2"
+	"github.com/vectorcore/mme/internal/nas/emm"
 	"github.com/vectorcore/mme/internal/nas/esm"
 	"github.com/vectorcore/mme/internal/s1ap/pdu"
 	"github.com/vectorcore/mme/internal/uecontext"
@@ -150,9 +151,14 @@ func TestHandoverNotify_FailedSecondarySessionDisconnectsPDN(t *testing.T) {
 	}
 }
 
-func TestHandoverNotify_FailedPrimarySessionIsNotDisconnected(t *testing.T) {
+// The primary session was not switched (Context Not Found): it cannot be
+// released on its own, so the UE is detached with "re-attach required" at
+// the target eNB and every session is deleted.
+func TestHandoverNotify_FailedPrimarySessionDetachesUE(t *testing.T) {
 	srv, captured, srcCh, ue := prepareMultiBearerHO(t, allAdmitted()...)
 	mock := srv.s11.(*mbrMockS11)
+	tgtCh := make(chan []byte, 16)
+	srv.sends.Store(tgtAddr, (chan<- []byte)(tgtCh))
 	ue.Lock()
 	internetS11 := ue.SGWC_TEID
 	ue.Unlock()
@@ -164,13 +170,19 @@ func TestHandoverNotify_FailedPrimarySessionIsNotDisconnected(t *testing.T) {
 	acceptMBR(srv, mbrs[mbIMSS11TEID])
 	expectSourceRelease(t, srcCh, 300*time.Millisecond)
 
-	time.Sleep(50 * time.Millisecond)
-	if n := len(mock.deleteSessionRequests()) + len(mock.deleteBearerCommands()); n != 0 {
-		t.Fatalf("primary PDN torn down: %d S11 requests", n)
+	if got := nextNASType(t, tgtCh); got != emm.MsgDetachRequest {
+		t.Fatalf("NAS to UE = %#x, want Detach Request", got)
 	}
-	if st, ok := pdnState(ue, "internet"); !ok || pdnDisconnectInProgress(&uecontext.PDNContext{State: st}) {
-		t.Fatalf("primary PDN state = %q (present=%v)", st, ok)
+	waitFor(t, "Delete Session Requests", func() bool { return len(mock.deleteSessionRequests()) == 2 })
+	if n := len(mock.deleteBearerCommands()); n != 0 {
+		t.Fatalf("Delete Bearer Commands = %d, want 0", n)
 	}
+	if st := emmState(ue); st != emm.StateDeregisteredInitiated {
+		t.Fatalf("EMM state %s, want DEREGISTERED-INITIATED", st)
+	}
+	ue.Lock()
+	ue.StopAllTimers()
+	ue.Unlock()
 }
 
 func TestNetworkPDNDisconnectDSRFailureCleansUpLocally(t *testing.T) {

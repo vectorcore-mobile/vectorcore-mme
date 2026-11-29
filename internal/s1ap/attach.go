@@ -671,6 +671,9 @@ func (s *Server) processEMM(ue *uecontext.Context, result *nas.DecodeResult, att
 	case emm.MsgDetachRequest:
 		return s.processDetach(ue, result.Inner, log)
 
+	case emm.MsgDetachAccept:
+		return s.processDetachAccept(ue, log)
+
 	case emm.MsgIdentityResponse:
 		return s.processIdentityResponse(ue, result.Inner, log)
 
@@ -1214,6 +1217,9 @@ func (s *Server) processDetach(ue *uecontext.Context, body []byte, log *zap.Logg
 	dr, err := emm.DecodeDetachRequest(body)
 	if err != nil {
 		return fmt.Errorf("processDetach: decode detach request: %w", err)
+	}
+	if abortNetworkDetachForUEDetach(ue) {
+		log.Info("s1ap: UE Detach Request crossed a network-initiated detach; handling the UE's detach")
 	}
 	s.cancelReachabilityForDetach(ue)
 

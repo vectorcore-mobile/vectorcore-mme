@@ -465,6 +465,12 @@ type Context struct {
 	// the TimerDetachS1Release guard) finalizes it instead.
 	DetachS1ReleasePending bool
 
+	// NetworkDetachPending is set while a network-initiated Detach Request
+	// waits for the UE's Detach Accept under T3422 (TS 24.301 §5.5.2.3);
+	// NetworkDetachRetry counts its retransmissions.
+	NetworkDetachPending bool
+	NetworkDetachRetry   int
+
 	// SGsPendingNewTMSI holds a VLR-assigned TMSI (from SGsAP-LOCATION-
 	// UPDATE-ACCEPT's optional Mobile identity IE) awaiting relay to the UE
 	// via the next Attach/TAU Accept (TS 29.118 §5.2.2.3). Once included in
@@ -970,6 +976,7 @@ const (
 	TimerT3410 = "T3410" // Attach timer (15s default)
 	TimerT3412 = "T3412" // Periodic TAU timer (stored so StopAllTimers can clean it up)
 	TimerT3413 = "T3413" // Paging timer (6s default)
+	TimerT3422 = "T3422" // Network-initiated Detach Request timer (6s)
 	TimerT3450 = "T3450" // Attach Accept / GUTI reallocation timer (6s)
 	TimerT3460 = "T3460" // Authentication Request timer (6s)
 	TimerT3470 = "T3470" // Identity Request timer (6s)
