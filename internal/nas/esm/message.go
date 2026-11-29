@@ -40,6 +40,7 @@ const (
 	ESMCauseRequestRejectedUnspecified uint8 = 0x1F
 	ESMCauseServiceOptionNotSupported  uint8 = 0x21
 	ESMCauseRegularDeactivation        uint8 = 0x24
+	ESMCauseReactivationRequested      uint8 = 0x27
 	ESMCausePDNTypeIPv4OnlyAllowed     uint8 = 0x32
 	ESMCausePDNTypeIPv6OnlyAllowed     uint8 = 0x33
 	ESMCauseSingleAddressBearerOnly    uint8 = 0x34

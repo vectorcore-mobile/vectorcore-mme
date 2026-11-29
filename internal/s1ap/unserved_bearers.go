@@ -109,6 +109,13 @@ func (s *Server) executeUnservedBearerPlan(ue *uecontext.Context, plan unservedB
 // its session is deleted, without waiting for the UE (a later Deactivate
 // Accept is absorbed). The primary PDN is never disconnected here.
 func (s *Server) disconnectPDNByNetwork(ue *uecontext.Context, linkedEBI uint8, reason string, log *zap.Logger) bool {
+	return s.disconnectPDNByNetworkWithCause(ue, linkedEBI, esm.ESMCauseRegularDeactivation, reason, log)
+}
+
+// disconnectPDNByNetworkWithCause is disconnectPDNByNetwork with an explicit
+// ESM cause, e.g. #39 "reactivation requested" when the UE should
+// re-establish the PDN connection straight away.
+func (s *Server) disconnectPDNByNetworkWithCause(ue *uecontext.Context, linkedEBI uint8, esmCause uint8, reason string, log *zap.Logger) bool {
 	ue.Lock()
 	if linkedEBI == 0 || linkedEBI == ue.DefaultEBI {
 		ue.Unlock()
@@ -136,8 +143,9 @@ func (s *Server) disconnectPDNByNetwork(ue *uecontext.Context, linkedEBI uint8, 
 	log.Warn("s1ap: MME-requested PDN disconnection",
 		zap.String("apn", apn),
 		zap.Uint8("default_ebi", linkedEBI),
+		zap.String("esm_cause", esm.CauseName(esmCause)),
 		zap.String("reason", reason))
-	plain := esm.EncodeDeactivateEPSBearerContextRequest(linkedEBI, 0, esm.ESMCauseRegularDeactivation)
+	plain := esm.EncodeDeactivateEPSBearerContextRequest(linkedEBI, 0, esmCause)
 	if err := s.sendProtectedNAS(ue, plain, "Deactivate EPS Bearer Context Request"); err != nil {
 		// The UE learns of it from the EPS bearer context status at its next
 		// TAU; the network side is released either way.

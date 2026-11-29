@@ -962,6 +962,10 @@ func (s *Server) HandleMBRResult(mmeUEID uint32, correlationID string, resp *gtp
 				err = fmt.Errorf("S11 Modify Bearer rejected: cause=%d (%s)", resp.Cause, gtpv2.CauseName(resp.Cause))
 			}
 			if err != nil {
+				// The S-GW no longer has the session: the PDN cannot recover
+				// on its own, so it is released and the UE asked to
+				// re-establish it.
+				sessionLost := resp != nil && resp.Cause == gtpv2.CauseContextNotFound && pdn.DefaultEBI != ue.DefaultEBI
 				pdn.ModifyBearerAccepted = false
 				pdn.ModifyBearerFailed = true
 				pdn.ModifyBearerDeferred = false
@@ -986,6 +990,9 @@ func (s *Server) HandleMBRResult(mmeUEID uint32, correlationID string, resp *gtp
 					zap.Uint8("ebi", ebi))
 				s.failDDNPagingIfPending(ue, "modify_bearer_failed")
 				s.failPendingCreateBearersForLinkedEBI(ue, ebi, gtpv2.CauseRequestRejected, "modify_bearer_failed")
+				if sessionLost {
+					s.disconnectPDNByNetworkWithCause(ue, ebi, esm.ESMCauseReactivationRequested, "modify_bearer_context_not_found", s.log.With(zap.Uint32("mme_ue_id", mmeUEID)))
+				}
 				return
 			}
 			pdn.ModifyBearerAccepted = true

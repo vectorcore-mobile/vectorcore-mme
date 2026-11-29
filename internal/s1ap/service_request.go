@@ -591,6 +591,10 @@ func (s *Server) resumeIdleUEFromInitialUE(
 }
 
 func (s *Server) serviceRequestResumeBearersLocked(ue *uecontext.Context) ([]BearerInfo, error) {
+	if cleared := clearIdleModifyBearerFailuresLocked(ue); len(cleared) > 0 {
+		s.log.Info("s1ap: resume from idle clears earlier Modify Bearer failures",
+			zap.Uint32("mme_ue_id", ue.MMEUES1APID), zap.Uint8s("ebis", cleared))
+	}
 	return retainedResumeBearersLocked(ue, true)
 }
 
@@ -1240,20 +1244,7 @@ func (s *Server) handleServiceRequestReestablished(ue *uecontext.Context, log *z
 	// no-op if processExtendedServiceRequest already completed it.
 	s.completeSGsPaging(ue)
 
-	for _, group := range mbrGroups {
-		if group.sgwcTEID == 0 || len(group.bearers) == 0 {
-			continue
-		}
-		mbr := &gtpv2.ModifyBearerRequest{
-			SGWAddress: group.sgwAddr,
-			SGWC_TEID:  group.sgwcTEID,
-			Bearers:    append([]gtpv2.ModifyBearer(nil), group.bearers...),
-			RATType:    gtpv2.RATTypeEUTRAN,
-		}
-		if err := s.s11.SendMBR(mmeUEID, mbr); err != nil {
-			s.log.Warn("s1ap: ServiceRequest: SendMBR failed", zap.Error(err))
-		}
-	}
+	s.sendResumeMBRs(ue, mmeUEID, mbrGroups, "service-request", log)
 }
 
 func (s *Server) handleActiveTAUReestablished(ue *uecontext.Context, log *zap.Logger) {
@@ -1270,20 +1261,7 @@ func (s *Server) handleActiveTAUReestablished(ue *uecontext.Context, log *zap.Lo
 	log.Info("s1ap: Active-flag TAU access re-established", zap.Uint32("mme_ue_id", mmeUEID), zap.String("imsi", imsi))
 	s.logPostICSDebugWindow(ue, "tau_active_reestablished")
 
-	for _, group := range mbrGroups {
-		if group.sgwcTEID == 0 || len(group.bearers) == 0 {
-			continue
-		}
-		mbr := &gtpv2.ModifyBearerRequest{
-			SGWAddress: group.sgwAddr,
-			SGWC_TEID:  group.sgwcTEID,
-			Bearers:    append([]gtpv2.ModifyBearer(nil), group.bearers...),
-			RATType:    gtpv2.RATTypeEUTRAN,
-		}
-		if err := s.s11.SendMBR(mmeUEID, mbr); err != nil {
-			s.log.Warn("s1ap: ActiveTAU: SendMBR failed", zap.Error(err))
-		}
-	}
+	s.sendResumeMBRs(ue, mmeUEID, mbrGroups, "active-tau", log)
 }
 
 // rejectServiceAndReleaseToIdle rejects a Service Request (or Extended

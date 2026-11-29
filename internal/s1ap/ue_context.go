@@ -461,6 +461,10 @@ func (s *Server) handleInitialContextSetupResponse(remoteAddr string, p *pdu.PDU
 		return
 	}
 	ue.SetECMState(emm.ECMConnected)
+	var failedSync ueReportedBearerSync
+	if isResumeICSAttachStep(attachStep) {
+		failedSync = s.planResumeERABFailuresLocked(ue, erabFailures)
+	}
 	for _, setup := range erabSetups {
 		if setup.ENBUTEID == 0 {
 			continue
@@ -495,7 +499,7 @@ func (s *Server) handleInitialContextSetupResponse(remoteAddr string, p *pdu.PDU
 			ue.ENBU_IP = nil
 		}
 		for _, pdn := range ue.PDNs {
-			if pdn == nil || pdn.DefaultEBI != failure.EBI {
+			if pdn == nil || pdn.DefaultEBI != failure.EBI || pdnDisconnectInProgress(pdn) {
 				continue
 			}
 			pdn.ENBU_TEID = 0
@@ -521,6 +525,7 @@ func (s *Server) handleInitialContextSetupResponse(remoteAddr string, p *pdu.PDU
 	s.logPostICSDebugWindow(ue, "initial_context_setup_response_applied",
 		zap.Int("erab_setup_count", len(erabSetups)),
 		zap.Int("erab_failure_count", len(erabFailures)))
+	s.executeUEReportedBearerSync(ue, failedSync, "resume-erab-setup-failed", log)
 	if isServiceRequestResumeStep(attachStep) {
 		s.handleServiceRequestReestablished(ue, log)
 	} else if isTAUActiveResumeStep(attachStep) {

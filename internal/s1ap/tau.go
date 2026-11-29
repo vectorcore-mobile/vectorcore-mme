@@ -494,6 +494,8 @@ func (s *Server) resumeIdleTAUUserPlane(ue *uecontext.Context, requestStatus *em
 }
 
 func tauResumeBearersLocked(ue *uecontext.Context, requestStatus *emm.EPSBearerContextStatus) ([]BearerInfo, error) {
+	// Failures from an earlier connection do not apply to this resume.
+	clearIdleModifyBearerFailuresLocked(ue)
 	resumeBearers, err := retainedResumeBearersLocked(ue, true)
 	if err != nil || requestStatus == nil {
 		return resumeBearers, err

@@ -1888,11 +1888,13 @@ func TestInitialContextSetupResponse_ServiceRequestPartialFailurePrunesFailedRet
 	}
 
 	ue.Lock()
-	if proc := ue.DedicatedBearers[7]; proc == nil || !proc.ERABFailed || proc.State != "erab-setup-failed" {
-		t.Fatalf("dedicated bearer 7 got %+v, want ERABFailed state", proc)
+	// Bearers the eNB did not set up are deactivated locally, as the UE does
+	// (TS 24.301 §5.6.1.4.1).
+	if proc := ue.DedicatedBearers[7]; proc != nil {
+		t.Fatalf("dedicated bearer 7 got %+v, want deactivated", proc)
 	}
-	if proc := ue.DedicatedBearers[8]; proc == nil || !proc.ERABFailed || proc.State != "erab-setup-failed" {
-		t.Fatalf("dedicated bearer 8 got %+v, want ERABFailed state", proc)
+	if proc := ue.DedicatedBearers[8]; proc != nil {
+		t.Fatalf("dedicated bearer 8 got %+v, want deactivated", proc)
 	}
 	status, _, _ := tauMMEBearerContextStatusSnapshotLocked(ue)
 	ue.Unlock()

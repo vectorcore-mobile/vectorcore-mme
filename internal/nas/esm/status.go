@@ -39,6 +39,8 @@ func CauseName(cause uint8) string {
 		return "Service option not supported"
 	case ESMCauseRegularDeactivation:
 		return "Regular deactivation"
+	case ESMCauseReactivationRequested:
+		return "Reactivation requested"
 	case 0x2F:
 		return "PTI mismatch"
 	case 0x5F:
