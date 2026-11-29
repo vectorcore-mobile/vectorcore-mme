@@ -280,7 +280,9 @@ func (s *Server) HandleDownlinkDataNotification(peer string, req *gtpv2.Downlink
 		sent++
 	}
 	if sent == 0 {
-		s.failDDNPaging(ue, txID, gtpv2.CauseUnableToPageUE, "paging_transmit_failed")
+		// The DDN has not been accepted yet: the negative Ack is the S-GW's
+		// answer, so no Failure Indication follows.
+		s.failDDNPagingWithIndication(ue, txID, gtpv2.CauseUnableToPageUE, "paging_transmit_failed", false)
 		s.sendDDNAck(peer, req.TEID, req.SeqNum, gtpv2.CauseUnableToPageUE, nil)
 		return
 	}
@@ -370,11 +372,8 @@ func (s *Server) onDDNPagingRetry(ue *uecontext.Context, txID string) {
 	}
 	targets := s.findStrictENBsForTAILocked(ue)
 	if len(targets) == 0 {
-		tx.Status = uecontext.DDNPagingFailed
-		tx.FailureCause = gtpv2.CauseUnableToPageUE
-		tx.FailureReason = "no_matching_enb"
-		ue.PagingAttempts = 0
-		ue.StopTimer(ddnPagingRetryTimerName)
+		// failDDNPaging marks the transaction, stops its timers and sends the
+		// Failure Indication; it must see the transaction still open.
 		ue.Unlock()
 		s.failDDNPaging(ue, txID, gtpv2.CauseUnableToPageUE, "no_matching_enb")
 		return
@@ -527,12 +526,22 @@ func (s *Server) onDDNPagingTimeout(ue *uecontext.Context, txID string) {
 	s.failDDNPaging(ue, txID, gtpv2.CauseUnableToPageUE, "paging_timeout")
 }
 
+// failDDNPaging ends a DDN paging transaction that was already acknowledged
+// with Request Accepted, and tells the S-GW with a Failure Indication.
 func (s *Server) failDDNPaging(ue *uecontext.Context, txID string, cause uint8, reason string) {
+	s.failDDNPagingWithIndication(ue, txID, cause, reason, true)
+}
+
+func (s *Server) failDDNPagingWithIndication(ue *uecontext.Context, txID string, cause uint8, reason string, indicate bool) {
 	ue.Lock()
 	tx := ue.DDNPaging
 	if tx == nil || tx.ID != txID || ddnPagingTerminal(tx.Status) {
 		ue.Unlock()
 		return
+	}
+	var fi ddnFailureIndication
+	if indicate {
+		fi = ddnFailureIndicationLocked(ue, tx, reason)
 	}
 	tx.Status = uecontext.DDNPagingFailed
 	if reason == "paging_timeout" {
@@ -553,6 +562,68 @@ func (s *Server) failDDNPaging(ue *uecontext.Context, txID string, cause uint8, 
 		zap.String("reason", reason),
 		zap.Uint8("attempts", attempts),
 		zap.Int64("elapsed_ms", elapsed.Milliseconds()))
+	if indicate {
+		s.sendDDNFailureIndication(txID, fi)
+	}
+}
+
+type ddnFailureIndication struct {
+	peer  string
+	teid  uint32
+	cause uint8
+	imsi  string
+}
+
+// ddnFailureIndicationLocked addresses the Failure Indication to the S11
+// session that sent the DDN which opened the transaction. Paging that got no
+// answer is "UE not responding"; any other post-accept failure is "Unable to
+// page UE". When the session is no longer known the header TEID is zero and
+// the IMSI identifies the UE (TS 29.274 §7.2.11.3).
+func ddnFailureIndicationLocked(ue *uecontext.Context, tx *uecontext.DDNPagingTransaction, reason string) ddnFailureIndication {
+	fi := ddnFailureIndication{peer: tx.SourcePeer, cause: gtpv2.CauseUnableToPageUE}
+	if reason == "paging_timeout" {
+		fi.cause = gtpv2.CauseUEIsNotResponding
+	}
+	for _, pdn := range ue.PDNs {
+		if pdn != nil && pdn.LocalS11TEID != 0 && pdn.LocalS11TEID == tx.MMEControlTEID {
+			fi.teid = pdn.SGWC_TEID
+			break
+		}
+	}
+	if fi.teid == 0 && ue.LocalS11TEID != 0 && ue.LocalS11TEID == tx.MMEControlTEID {
+		fi.teid = ue.SGWC_TEID
+	}
+	if fi.teid == 0 {
+		fi.imsi = ue.IMSI
+	}
+	return fi
+}
+
+func (s *Server) sendDDNFailureIndication(txID string, fi ddnFailureIndication) {
+	if fi.peer == "" {
+		return
+	}
+	resp, ok := s.s11.(S11DDNResponder)
+	if !ok {
+		return
+	}
+	if err := resp.SendDDNFailureIndication(fi.peer, fi.teid, 0, fi.cause, fi.imsi); err != nil {
+		s.log.Warn("s11: failed to send DDN Failure Indication",
+			zap.String("transaction_id", txID),
+			zap.String("peer", fi.peer),
+			zap.Uint32("sgw_s11_teid", fi.teid),
+			zap.Uint8("cause", fi.cause),
+			zap.Error(err))
+		return
+	}
+	s.log.Info("s11: DDN Failure Indication sent",
+		zap.String("event", "ddn_failure_indication_sent"),
+		zap.String("transaction_id", txID),
+		zap.String("peer", fi.peer),
+		zap.Uint32("sgw_s11_teid", fi.teid),
+		zap.Bool("imsi_included", fi.imsi != ""),
+		zap.Uint8("cause", fi.cause),
+		zap.String("cause_name", gtpv2.CauseName(fi.cause)))
 }
 
 func (s *Server) noteDDNServiceRequest(ue *uecontext.Context, enbUEID uint32, bindingGeneration uint64) {

@@ -3,6 +3,7 @@ package s1ap
 import (
 	"bytes"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,9 +33,33 @@ type ddnAckCall struct {
 	delayValue *uint8
 }
 
+type ddnFailureIndicationCall struct {
+	peer  string
+	teid  uint32
+	seq   uint32
+	cause uint8
+	imsi  string
+}
+
 type ddnMockS11 struct {
 	NoopS11Client
 	ackCalls []ddnAckCall
+
+	fiMu    sync.Mutex
+	fiCalls []ddnFailureIndicationCall
+}
+
+func (m *ddnMockS11) SendDDNFailureIndication(peer string, teid uint32, seq uint32, cause uint8, imsi string) error {
+	m.fiMu.Lock()
+	m.fiCalls = append(m.fiCalls, ddnFailureIndicationCall{peer: peer, teid: teid, seq: seq, cause: cause, imsi: imsi})
+	m.fiMu.Unlock()
+	return nil
+}
+
+func (m *ddnMockS11) failureIndications() []ddnFailureIndicationCall {
+	m.fiMu.Lock()
+	defer m.fiMu.Unlock()
+	return append([]ddnFailureIndicationCall(nil), m.fiCalls...)
 }
 
 func (m *releaseAccessMockS11) SendRABR(_ uint32, req *gtpv2.ReleaseAccessBearersRequest) (uint32, error) {

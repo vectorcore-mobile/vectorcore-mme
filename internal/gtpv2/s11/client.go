@@ -264,7 +264,13 @@ func (c *Client) SendDDNAck(peer string, teid uint32, seq uint32, cause uint8, d
 	return c.sendResponse(buf, peer)
 }
 
+// SendDDNFailureIndication sends a Downlink Data Notification Failure
+// Indication (TS 29.274 §7.2.11.3). It is an initial message with no
+// response; seq 0 allocates a fresh sequence number.
 func (c *Client) SendDDNFailureIndication(peer string, teid uint32, seq uint32, cause uint8, imsi string) error {
+	if seq == 0 {
+		seq = c.nextSeq()
+	}
 	buf := gtpv2.EncodeDownlinkDataNotificationFailureIndication(teid, seq, cause, imsi)
 	return c.sendResponse(buf, peer)
 }

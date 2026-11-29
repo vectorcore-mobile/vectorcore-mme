@@ -172,3 +172,60 @@ func TestSendCSRRecoveryOnFirstContactPerSGW(t *testing.T) {
 		t.Fatalf("first CSR to S-GW B: recovery %#x present %v, want 0x2a", v, ok)
 	}
 }
+
+// A DDN Failure Indication is an initial message (TS 29.274 §7.2.11.3): with
+// seq 0 the client allocates a fresh sequence number for each one.
+func TestSendDDNFailureIndicationAllocatesSequence(t *testing.T) {
+	mme, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP mme: %v", err)
+	}
+	defer mme.Close()
+	sgw, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP sgw: %v", err)
+	}
+	defer sgw.Close()
+
+	c := &Client{log: zap.NewNop(), conn: mme}
+	read := func() *gtpv2.Message {
+		t.Helper()
+		buf := make([]byte, 1500)
+		_ = sgw.SetReadDeadline(time.Now().Add(time.Second))
+		n, _, err := sgw.ReadFromUDP(buf)
+		if err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		msg, err := gtpv2.Decode(buf[:n])
+		if err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return msg
+	}
+
+	if err := c.SendDDNFailureIndication(sgw.LocalAddr().String(), 0x11112222, 0, gtpv2.CauseUEIsNotResponding, ""); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	first := read()
+	if err := c.SendDDNFailureIndication(sgw.LocalAddr().String(), 0x11112222, 0, gtpv2.CauseUEIsNotResponding, ""); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	second := read()
+
+	if first.Type != gtpv2.MsgDownlinkDataNotificationFail {
+		t.Fatalf("message type = %d, want %d", first.Type, gtpv2.MsgDownlinkDataNotificationFail)
+	}
+	if first.TEID != 0x11112222 {
+		t.Fatalf("header TEID = %#x, want 0x11112222", first.TEID)
+	}
+	if first.SeqNum == 0 || second.SeqNum == first.SeqNum {
+		t.Fatalf("sequence numbers not allocated: first=%d second=%d", first.SeqNum, second.SeqNum)
+	}
+	fi, err := gtpv2.DecodeDownlinkDataNotificationFailureIndication(first)
+	if err != nil {
+		t.Fatalf("decode FI: %v", err)
+	}
+	if fi.Cause != gtpv2.CauseUEIsNotResponding {
+		t.Fatalf("cause = %d, want %d", fi.Cause, gtpv2.CauseUEIsNotResponding)
+	}
+}
