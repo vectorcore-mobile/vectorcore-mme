@@ -384,7 +384,7 @@ func (s *Server) handleInitialUEMessage(remoteAddr string, p *pdu.PDU, ieList []
 		}
 		log.Warn("s1ap: roaming admission rejected", zap.String("reason", err.Error()), zap.Uint8("emm_cause", cause))
 		s.sendDownlinkNASTransport(remoteAddr, mmeUEID, enbUEID, emm.EncodeAttachReject(cause))
-		s.ueManager.Remove(ue)
+		s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 		return
 	}
 	if existing, ok := s.ueManager.GetByIMSI(imsi); ok && existing.MMEUES1APID != ue.MMEUES1APID {
@@ -401,7 +401,7 @@ func (s *Server) handleInitialUEMessage(remoteAddr string, p *pdu.PDU, ieList []
 		log.Error("s1ap: SendAIR failed", zap.Error(err))
 		rejectPDU := emm.EncodeAttachReject(emm.CauseNetworkFailure)
 		s.sendDownlinkNASTransport(remoteAddr, mmeUEID, enbUEID, rejectPDU)
-		s.ueManager.Remove(ue)
+		s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 	}
 }
 
@@ -662,7 +662,7 @@ func (s *Server) processEMM(ue *uecontext.Context, result *nas.DecodeResult, att
 			zap.String("emm_cause_name", emm.CauseName(cause)))
 		rejectPDU := emm.EncodeAttachReject(emm.CauseSecurityModeRejectedUnspecified)
 		s.sendDownlinkNASTransport(enbAddr, mmeUEID, enbUEID, rejectPDU)
-		s.ueManager.Remove(ue)
+		s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 		return nil
 
 	case emm.MsgAttachComplete:
@@ -1343,7 +1343,7 @@ func (s *Server) processIdentityResponse(ue *uecontext.Context, body []byte, log
 		ue.Unlock()
 		rejectPDU := emm.EncodeAttachReject(emm.CauseUEIdentityCannotBeDerived)
 		s.sendDownlinkNASTransport(enbAddr, mmeUEID, enbUEID, rejectPDU)
-		s.ueManager.Remove(ue)
+		s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 		return nil
 	}
 
@@ -1383,7 +1383,7 @@ func (s *Server) processIdentityResponse(ue *uecontext.Context, body []byte, log
 		ue.Unlock()
 		log.Warn("s1ap: roaming admission rejected", zap.String("reason", err.Error()), zap.Uint8("emm_cause", cause))
 		s.sendDownlinkNASTransport(enbAddr, mmeUEID, enbUEID, emm.EncodeAttachReject(cause))
-		s.ueManager.Remove(ue)
+		s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 		return nil
 	}
 	if existing, ok := s.ueManager.GetByIMSI(idResp.IMSI); ok && existing.MMEUES1APID != ue.MMEUES1APID {
@@ -1408,7 +1408,7 @@ func (s *Server) handleEquipmentIdentityFailure(ue *uecontext.Context, log *zap.
 	// a fail-closed deployment rejects here rather than creating a session.
 	if policy, ok := s.s6a.(interface{ S13FailurePolicy() string }); ok && policy.S13FailurePolicy() == "reject" {
 		s.sendDownlinkNASTransport(remote, mmeUEID, enbID, emm.EncodeAttachReject(emm.CauseNetworkFailure))
-		s.ueManager.Remove(ue)
+		s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 		return nil
 	}
 	_ = imsi

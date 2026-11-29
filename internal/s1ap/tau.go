@@ -90,7 +90,7 @@ func (s *Server) handleIdleTAUMessage(tempUE *uecontext.Context, tai *ies.TAI, n
 	if err != nil {
 		log.Warn("nas: idle TAU: decode failed", zap.Error(err))
 		s.sendTAUReject(tempMmeUEID, emm.CauseProtocolError)
-		s.ueManager.Remove(tempUE)
+		s.releaseRejectedUE(tempUE, ies.CauseNASNormalRelease)
 		return
 	}
 
@@ -104,7 +104,7 @@ func (s *Server) handleIdleTAUMessage(tempUE *uecontext.Context, tai *ies.TAI, n
 	if tauReq.OldGUTI == nil {
 		log.Warn("nas: idle TAU: no GUTI in TAU Request")
 		s.sendTAUReject(tempMmeUEID, emm.CauseImplicitlyDetached)
-		s.ueManager.Remove(tempUE)
+		s.releaseRejectedUE(tempUE, ies.CauseNASNormalRelease)
 		return
 	}
 
@@ -113,7 +113,7 @@ func (s *Server) handleIdleTAUMessage(tempUE *uecontext.Context, tai *ies.TAI, n
 		if !s.validateTAI(emmTAI) {
 			log.Warn("nas: idle TAU: TAI not in configured list", zap.Uint16("tac", emmTAI.TAC))
 			s.sendTAUReject(tempMmeUEID, emm.CauseTrackingAreaNotAllowed)
-			s.ueManager.Remove(tempUE)
+			s.releaseRejectedUE(tempUE, ies.CauseNASNormalRelease)
 			return
 		}
 	}
@@ -138,7 +138,7 @@ func (s *Server) handleIdleTAUMessage(tempUE *uecontext.Context, tai *ies.TAI, n
 	if !ok {
 		log.Warn("nas: idle TAU: UE not found by GUTI", zap.String("guti", gutiStr))
 		s.sendTAUReject(tempMmeUEID, emm.CauseImplicitlyDetached)
-		s.ueManager.Remove(tempUE)
+		s.releaseRejectedUE(tempUE, ies.CauseNASNormalRelease)
 		return
 	}
 
@@ -185,7 +185,7 @@ func (s *Server) handleIdleTAUMessage(tempUE *uecontext.Context, tai *ies.TAI, n
 		if _, decErr := nas.Decode(nasPDU, intAlg, encAlg, knasInt, knasEnc, count); decErr != nil {
 			log.Warn("nas: idle TAU: MAC verification failed", zap.Error(decErr))
 			s.sendTAUReject(tempMmeUEID, emm.CauseMACFailure)
-			s.ueManager.Remove(tempUE)
+			s.releaseRejectedUE(tempUE, ies.CauseNASAuthentication)
 			return
 		}
 
@@ -1353,6 +1353,6 @@ func (s *Server) rejectTAUIfAccessRestricted(ue *uecontext.Context, log *zap.Log
 		zap.Uint32("mme_ue_id", mmeUEID))
 	metrics.NASProceduresTotal.WithLabelValues("TAU", "access_restricted").Inc()
 	s.sendTAUReject(mmeUEID, emm.CauseEPSServicesNotAllowed)
-	s.ueManager.Remove(ue)
+	s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 	return true
 }

@@ -5,6 +5,7 @@ import (
 
 	"github.com/vectorcore/mme/internal/metrics"
 	"github.com/vectorcore/mme/internal/nas/emm"
+	"github.com/vectorcore/mme/internal/s1ap/ies"
 	"github.com/vectorcore/mme/internal/uecontext"
 )
 
@@ -97,5 +98,5 @@ func (s *Server) rejectAuthentication(ue *uecontext.Context, reason string, log 
 	log.Warn("s1ap: sending Authentication Reject", zap.String("reason", reason))
 	s.sendDownlinkNASTransport(enbAddr, mmeUEID, enbUEID, emm.EncodeAuthenticationReject())
 	metrics.NASProceduresTotal.WithLabelValues("Authentication", "reject_"+reason).Inc()
-	s.ueManager.Remove(ue)
+	s.releaseRejectedUE(ue, ies.CauseNASAuthentication)
 }

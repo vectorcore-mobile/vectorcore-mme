@@ -68,7 +68,7 @@ func (s *Server) handleInterMMETAU(tempUE *uecontext.Context, oldGUTI *emm.GUTI,
 	if err != nil {
 		log.Warn("s10: cannot build Sender F-TEID", zap.Error(err))
 		s.sendTAUReject(mmeUEID, emm.CauseNetworkFailure)
-		s.ueManager.Remove(tempUE)
+		s.releaseRejectedUE(tempUE, ies.CauseNASNormalRelease)
 		metrics.InterMMETAUTotal.WithLabelValues("ctx_not_found").Inc()
 		return
 	}
@@ -82,7 +82,7 @@ func (s *Server) handleInterMMETAU(tempUE *uecontext.Context, oldGUTI *emm.GUTI,
 	if err != nil {
 		log.Warn("s10: SendContextRequest failed", zap.Error(err))
 		s.sendTAUReject(mmeUEID, emm.CauseNetworkFailure)
-		s.ueManager.Remove(tempUE)
+		s.releaseRejectedUE(tempUE, ies.CauseNASNormalRelease)
 		metrics.InterMMETAUTotal.WithLabelValues("ctx_not_found").Inc()
 		return
 	}
@@ -96,7 +96,7 @@ func (s *Server) handleInterMMETAU(tempUE *uecontext.Context, oldGUTI *emm.GUTI,
 	case <-timer.C:
 		log.Warn("s10: Context Request timed out")
 		s.sendTAUReject(mmeUEID, emm.CauseImplicitlyDetached)
-		s.ueManager.Remove(tempUE)
+		s.releaseRejectedUE(tempUE, ies.CauseNASNormalRelease)
 		metrics.InterMMETAUTotal.WithLabelValues("ctx_timeout").Inc()
 		return
 	}
@@ -104,7 +104,7 @@ func (s *Server) handleInterMMETAU(tempUE *uecontext.Context, oldGUTI *emm.GUTI,
 	if result.Err != nil {
 		log.Warn("s10: Context Response error", zap.Error(result.Err))
 		s.sendTAUReject(mmeUEID, emm.CauseNetworkFailure)
-		s.ueManager.Remove(tempUE)
+		s.releaseRejectedUE(tempUE, ies.CauseNASNormalRelease)
 		metrics.InterMMETAUTotal.WithLabelValues("ctx_not_found").Inc()
 		return
 	}
@@ -113,7 +113,7 @@ func (s *Server) handleInterMMETAU(tempUE *uecontext.Context, oldGUTI *emm.GUTI,
 	if resp.Cause != gtpv2.CauseRequestAccepted {
 		log.Warn("s10: Context Response rejected", zap.Uint8("cause", resp.Cause))
 		s.sendTAUReject(mmeUEID, emm.CauseImplicitlyDetached)
-		s.ueManager.Remove(tempUE)
+		s.releaseRejectedUE(tempUE, ies.CauseNASNormalRelease)
 		metrics.InterMMETAUTotal.WithLabelValues("ctx_not_found").Inc()
 		return
 	}
@@ -138,7 +138,7 @@ func (s *Server) importContextAndContinueTAU(tempUE *uecontext.Context, tai *ies
 		mmeUEID := tempUE.MMEUES1APID
 		tempUE.Unlock()
 		s.sendTAUReject(mmeUEID, emm.CauseNetworkFailure)
-		s.ueManager.Remove(tempUE)
+		s.releaseRejectedUE(tempUE, ies.CauseNASNormalRelease)
 		metrics.InterMMETAUTotal.WithLabelValues("ctx_not_found").Inc()
 		return
 	}
@@ -219,6 +219,9 @@ func (s *Server) importContextAndContinueTAU(tempUE *uecontext.Context, tai *ies
 		if err != nil || len(plmnBytes) != 3 {
 			log.Error("s10: failed to encode S6a visited PLMN", zap.Error(err))
 			s.sendTAUReject(mmeUEID, emm.CauseNetworkFailure)
+			_ = s.s10.SendContextAcknowledge(oldMMEAddr, resp.SenderFTEID.TEID,
+				gtpv2.CauseRequestDenied)
+			s.releaseRejectedUE(tempUE, ies.CauseNASNormalRelease)
 			return
 		}
 		var plmn [3]byte
@@ -233,7 +236,7 @@ func (s *Server) importContextAndContinueTAU(tempUE *uecontext.Context, tai *ies
 			s.sendTAUReject(mmeUEID, emm.CauseNetworkFailure)
 			_ = s.s10.SendContextAcknowledge(oldMMEAddr, resp.SenderFTEID.TEID,
 				gtpv2.CauseRequestDenied)
-			s.ueManager.Remove(tempUE)
+			s.releaseRejectedUE(tempUE, ies.CauseNASNormalRelease)
 			metrics.InterMMETAUTotal.WithLabelValues("ulr_error").Inc()
 		}
 		return
@@ -424,6 +427,7 @@ func (s *Server) HandleContextAcknowledge(mmeUEID uint32, cause uint8) {
 
 	// Release the S1 signalling connection if the UE was ECM-CONNECTED.
 	if ecmState == emm.ECMConnected && enbAddr != "" {
+		s.noteReleasedS1Connection(enbAddr, mmeUEID, enbUEID)
 		s.sendUEContextReleaseCommandCause(enbAddr, mmeUEID, enbUEID,
 			ies.CauseGroupNAS, ies.CauseNASDetach)
 	}

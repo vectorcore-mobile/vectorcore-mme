@@ -82,7 +82,7 @@ func (s *Server) handleServiceRequest(
 			zap.Uint8("decoded_mmec", mmec),
 			zap.Uint32("decoded_mtmsi", mtmsi))
 		s.sendServiceReject(tempMmeUEID, enbUEID, enbAddr, cause)
-		s.ueManager.Remove(tempUE)
+		s.releaseRejectedUE(tempUE, ies.CauseNASNormalRelease)
 		metrics.NASProceduresTotal.WithLabelValues("ServiceRequest", "reject").Inc()
 	}
 
@@ -387,7 +387,7 @@ func (s *Server) handleInitialUEExtendedServiceRequest(
 			zap.Uint8("emm_cause", cause),
 			zap.String("nas_hex", hex.EncodeToString(nasPDU)))
 		s.sendServiceReject(tempMmeUEID, enbUEID, enbAddr, cause)
-		s.ueManager.Remove(tempUE)
+		s.releaseRejectedUE(tempUE, ies.CauseNASNormalRelease)
 		metrics.NASProceduresTotal.WithLabelValues("ExtendedServiceRequest", "reject").Inc()
 	}
 

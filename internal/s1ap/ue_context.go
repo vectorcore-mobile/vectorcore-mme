@@ -336,6 +336,13 @@ func (s *Server) scheduleObsoleteS1BindingCleanup(ue *uecontext.Context, generat
 func (s *Server) findUEForReleaseComplete(remoteAddr string, p *pdu.PDU, mmeUEID, enbUEID uint32) (*uecontext.Context, bool) {
 	ue, ok := s.ueManager.GetByMMEID(mmeUEID)
 	if !ok {
+		if s.takeReleasedS1Connection(remoteAddr, mmeUEID, enbUEID) {
+			s.log.Debug("s1ap: Release Complete for a context removed at release",
+				zap.String("remote", remoteAddr),
+				zap.Uint32("mme_ue_id", mmeUEID),
+				zap.Uint32("enb_ue_id", enbUEID))
+			return nil, false
+		}
 		if p != nil {
 			s.sendErrorIndication(remoteAddr, p, mmeUEID, enbUEID, ies.CauseGroupRadioNetwork, ies.CauseRadioNetworkUnknownMMEUES1APID)
 		}

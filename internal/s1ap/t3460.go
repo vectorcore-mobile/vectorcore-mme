@@ -77,10 +77,7 @@ func (s *Server) onT3460Expiry(ue *uecontext.Context, rand []byte, log *zap.Logg
 			zap.Uint8("retransmissions", retries),
 			zap.Bool("s1_bound", enbAddr != ""))
 		metrics.NASProceduresTotal.WithLabelValues("Authentication", "t3460_abort").Inc()
-		if enbAddr != "" {
-			s.sendUEContextReleaseCommandCause(enbAddr, mmeUEID, enbUEID, ies.CauseGroupNAS, ies.CauseNASUnspecified)
-		}
-		s.ueManager.Remove(ue)
+		s.releaseAndRemoveUE(ue, ies.CauseGroupNAS, ies.CauseNASUnspecified, "t3460-abort")
 		return
 	}
 	ue.AuthRequestRetries = retries + 1

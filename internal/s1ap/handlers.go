@@ -268,6 +268,11 @@ type Server struct {
 	transportMu sync.Mutex
 	sctpSrv     *s1sctp.Server
 
+	// releasedS1Connections holds S1 connections released after their UE
+	// context was removed (releasedS1Key → token), so their Release Complete
+	// is accepted silently.
+	releasedS1Connections sync.Map
+	releasedS1TTL         time.Duration
 	// t3460 overrides the T3460 duration when non-zero (tests only).
 	t3460 time.Duration
 }

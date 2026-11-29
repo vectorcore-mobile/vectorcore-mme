@@ -22,6 +22,7 @@ import (
 	"github.com/vectorcore/mme/internal/nas/esm"
 	"github.com/vectorcore/mme/internal/nas/security"
 	nastimer "github.com/vectorcore/mme/internal/nas/timer"
+	"github.com/vectorcore/mme/internal/s1ap/ies"
 	"github.com/vectorcore/mme/internal/sgsap"
 	"github.com/vectorcore/mme/internal/uecontext"
 )
@@ -53,13 +54,13 @@ func (s *Server) HandleS13Result(mmeUEID uint32, result s13.Result) {
 		s.log.Info("s1ap: Attach Reject sent", zap.Uint32("mme_ue_id", mmeUEID), zap.Uint32("enb_ue_id", enbID), zap.Uint8("emm_cause", cause), zap.String("emm_cause_name", emm.CauseName(cause)), zap.String("reason", reason), zap.Uint8("security_header_type", emm.SecurityHeaderPlain))
 		metrics.S13AttachRejectsTotal.WithLabelValues(reason).Inc()
 		s.sendDownlinkNASTransport(remote, mmeUEID, enbID, emm.EncodeAttachReject(cause))
-		s.ueManager.Remove(ue)
+		s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 		return
 	}
 	_ = imsi
 	if err := s.sendULRForUE(ue); err != nil {
 		s.sendDownlinkNASTransport(remote, mmeUEID, enbID, emm.EncodeAttachReject(emm.CauseNetworkFailure))
-		s.ueManager.Remove(ue)
+		s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 	}
 }
 
@@ -147,7 +148,7 @@ func (s *Server) HandleAIAResult(mmeUEID uint32, rand, xres, autn, kasme []byte,
 		enbUEID := ue.ENBS1APID
 		ue.Unlock()
 		s.sendDownlinkNASTransport(enbAddr, mmeID, enbUEID, rejectPDU)
-		s.ueManager.Remove(ue)
+		s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 		return
 	}
 
@@ -228,7 +229,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 				metrics.InterMMETAUTotal.WithLabelValues("subscriber_policy_missing").Inc()
 				s.sendTAUReject(mmeUEID, emm.CauseNetworkFailure)
 				_ = s.s10.SendContextAcknowledge(s10Addr, s10TEID, gtpv2.CauseRequestDenied)
-				s.ueManager.Remove(ue)
+				s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 				return
 			}
 			if profile.AccessRestrictionData.WBEUTRANNotAllowed() {
@@ -239,7 +240,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 				metrics.InterMMETAUTotal.WithLabelValues("wb_eutran_restricted").Inc()
 				s.sendTAUReject(mmeUEID, emm.CauseEPSServicesNotAllowed)
 				_ = s.s10.SendContextAcknowledge(s10Addr, s10TEID, gtpv2.CauseRequestDenied)
-				s.ueManager.Remove(ue)
+				s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 				return
 			}
 			// NB-IoT / LTE-M restrictions (TS 29.272 §7.3.31 bits 6/11/12) must be
@@ -260,7 +261,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 				metrics.InterMMETAUTotal.WithLabelValues("nbiot_restricted").Inc()
 				s.sendTAUReject(mmeUEID, emm.CauseEPSServicesNotAllowed)
 				_ = s.s10.SendContextAcknowledge(s10Addr, s10TEID, gtpv2.CauseRequestDenied)
-				s.ueManager.Remove(ue)
+				s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 				return
 			}
 			if ue.LTEMIndicated && profile.AccessRestrictionData.LTEMNotAllowed() {
@@ -271,7 +272,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 				metrics.InterMMETAUTotal.WithLabelValues("ltem_restricted").Inc()
 				s.sendTAUReject(mmeUEID, emm.CauseEPSServicesNotAllowed)
 				_ = s.s10.SendContextAcknowledge(s10Addr, s10TEID, gtpv2.CauseRequestDenied)
-				s.ueManager.Remove(ue)
+				s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 				return
 			}
 			if ue.UECapabilityReported && !ue.LTEMIndicated && profile.AccessRestrictionData.WBEUTRANExceptLTEMNotAllowed() {
@@ -282,7 +283,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 				metrics.InterMMETAUTotal.WithLabelValues("wb_eutran_except_ltem_restricted").Inc()
 				s.sendTAUReject(mmeUEID, emm.CauseEPSServicesNotAllowed)
 				_ = s.s10.SendContextAcknowledge(s10Addr, s10TEID, gtpv2.CauseRequestDenied)
-				s.ueManager.Remove(ue)
+				s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 				return
 			}
 			ue.MSISDN = msisdn
@@ -308,7 +309,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 			metrics.InterMMETAUTotal.WithLabelValues("ulr_error").Inc()
 			s.sendTAUReject(mmeUEID, emm.CauseNetworkFailure)
 			_ = s.s10.SendContextAcknowledge(s10Addr, s10TEID, gtpv2.CauseRequestDenied)
-			s.ueManager.Remove(ue)
+			s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 			return
 		}
 		s.finishInterMMETAU(ue, log, s10Addr, s10TEID)
@@ -323,7 +324,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 		enbUEID := ue.ENBS1APID
 		ue.Unlock()
 		s.sendDownlinkNASTransport(enbAddr, mmeID, enbUEID, rejectPDU)
-		s.ueManager.Remove(ue)
+		s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 		return
 	}
 
@@ -356,7 +357,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 		esmReject := esm.EncodePDNConnectivityReject(pti, esm.ESMCauseOperatorDetermined)
 		rejectPDU := emm.EncodeAttachRejectWithESMContainer(emm.CauseESMFailure, esmReject)
 		s.sendDownlinkNASTransport(enbAddr, mmeID, enbUEID, rejectPDU)
-		s.ueManager.Remove(ue)
+		s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 		return
 	}
 	if ue.LTEAccessRestricted() {
@@ -368,7 +369,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 		metrics.NASProceduresTotal.WithLabelValues("Attach", "wb_eutran_restricted").Inc()
 		rejectPDU := emm.EncodeAttachReject(emm.CauseEPSServicesNotAllowed)
 		s.sendDownlinkNASTransport(enbAddr, mmeID, enbUEID, rejectPDU)
-		s.ueManager.Remove(ue)
+		s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 		return
 	}
 	if ue.NBIoTAccessRestricted() {
@@ -380,7 +381,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 		metrics.NASProceduresTotal.WithLabelValues("Attach", "nbiot_restricted").Inc()
 		rejectPDU := emm.EncodeAttachReject(emm.CauseEPSServicesNotAllowed)
 		s.sendDownlinkNASTransport(enbAddr, mmeID, enbUEID, rejectPDU)
-		s.ueManager.Remove(ue)
+		s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 		return
 	}
 	// LTE-M (bit 11) / WB-E-UTRAN-Except-LTE-M (bit 12): usually not yet
@@ -397,7 +398,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 		metrics.NASProceduresTotal.WithLabelValues("Attach", "ltem_restricted").Inc()
 		rejectPDU := emm.EncodeAttachReject(emm.CauseEPSServicesNotAllowed)
 		s.sendDownlinkNASTransport(enbAddr, mmeID, enbUEID, rejectPDU)
-		s.ueManager.Remove(ue)
+		s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 		return
 	}
 	if ue.WBEUTRANExceptLTEMAccessRestricted() {
@@ -409,7 +410,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 		metrics.NASProceduresTotal.WithLabelValues("Attach", "wb_eutran_except_ltem_restricted").Inc()
 		rejectPDU := emm.EncodeAttachReject(emm.CauseEPSServicesNotAllowed)
 		s.sendDownlinkNASTransport(enbAddr, mmeID, enbUEID, rejectPDU)
-		s.ueManager.Remove(ue)
+		s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 		return
 	}
 	if missing := validateDefaultSubscriberPolicy(profile); len(missing) != 0 {
@@ -422,7 +423,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 			zap.Strings("missing_fields", missing))
 		rejectPDU := emm.EncodeAttachReject(emm.CauseNetworkFailure)
 		s.sendDownlinkNASTransport(enbAddr, mmeID, enbUEID, rejectPDU)
-		s.ueManager.Remove(ue)
+		s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 		return
 	}
 
@@ -439,7 +440,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 				ue.Unlock()
 				rejectPDU := emm.EncodeAttachReject(emm.CauseNetworkFailure)
 				s.sendDownlinkNASTransport(enbAddr, mmeID, enbUEID, rejectPDU)
-				s.ueManager.Remove(ue)
+				s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 				return
 			}
 			ue.GUTI = newGUTI
@@ -543,7 +544,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 		encoded, err := security.EncodePLMN(roamingState.ServingPLMN.MCC, roamingState.ServingPLMN.MNC)
 		if err != nil {
 			s.sendDownlinkNASTransport(enbAddr, mmeID, enbUEID, emm.EncodeAttachReject(emm.CauseNetworkFailure))
-			s.ueManager.Remove(ue)
+			s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 			return
 		}
 		copy(plmn[:], encoded)
@@ -559,7 +560,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 			log.Error("s1ap: SGW selection failed", zap.Error(err))
 			rejectPDU := emm.EncodeAttachReject(emm.CauseNetworkFailure)
 			s.sendDownlinkNASTransport(enbAddr, mmeID, enbUEID, rejectPDU)
-			s.ueManager.Remove(ue)
+			s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 			return
 		}
 		iface := gateway.LogicalInterfaceS5
@@ -567,7 +568,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 			if !roamingState.RoamingAllowed || roamingState.HPLMN.MCC == "" || roamingState.ServingPLMN.MCC == "" {
 				log.Warn("s1ap: invalid roaming state prevents S5 fallback")
 				s.sendDownlinkNASTransport(enbAddr, mmeID, enbUEID, emm.EncodeAttachReject(emm.CauseNetworkFailure))
-				s.ueManager.Remove(ue)
+				s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 				return
 			}
 			iface = gateway.LogicalInterfaceS8
@@ -577,7 +578,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 			log.Error("s1ap: PGW selection failed", zap.Error(err))
 			rejectPDU := emm.EncodeAttachReject(emm.CauseNetworkFailure)
 			s.sendDownlinkNASTransport(enbAddr, mmeID, enbUEID, rejectPDU)
-			s.ueManager.Remove(ue)
+			s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 			return
 		}
 		sgwAddr = sgwSel.UDPAddr()
@@ -645,7 +646,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 			enbUEID := ue.ENBS1APID
 			ue.Unlock()
 			s.sendDownlinkNASTransport(enbAddr, mmeID, enbUEID, rejectPDU)
-			s.ueManager.Remove(ue)
+			s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 		}
 		return
 	}
@@ -688,7 +689,7 @@ func (s *Server) HandleCSRResult(mmeUEID uint32, resp *gtpv2.CreateSessionRespon
 		ue.Unlock()
 		rejectPDU := emm.EncodeAttachReject(emm.CauseNetworkFailure)
 		s.sendDownlinkNASTransport(enbAddr, mmeUEID, enbUEID, rejectPDU)
-		s.ueManager.Remove(ue)
+		s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 		return
 	}
 
@@ -702,7 +703,7 @@ func (s *Server) HandleCSRResult(mmeUEID uint32, resp *gtpv2.CreateSessionRespon
 		ue.Unlock()
 		rejectPDU := emm.EncodeAttachReject(emm.CauseNetworkFailure)
 		s.sendDownlinkNASTransport(enbAddr, mmeUEID, enbUEID, rejectPDU)
-		s.ueManager.Remove(ue)
+		s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 		return
 	}
 	if resp.EBI == 0 {
@@ -713,7 +714,7 @@ func (s *Server) HandleCSRResult(mmeUEID uint32, resp *gtpv2.CreateSessionRespon
 		ue.Unlock()
 		rejectPDU := emm.EncodeAttachReject(emm.CauseNetworkFailure)
 		s.sendDownlinkNASTransport(enbAddr, mmeUEID, enbUEID, rejectPDU)
-		s.ueManager.Remove(ue)
+		s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 		return
 	}
 
