@@ -350,6 +350,18 @@ func TestResumeIdleUEFromInitialUE_OverlappingResumesDoNotSendStaleDuplicateICS(
 		t.Fatal("no ICS sent for the current (second) resume")
 	}
 
+	// The first resume's connection is superseded: it gets exactly one UE
+	// Context Release Command and no ICS.
+	select {
+	case raw := <-ch1:
+		msg, err := pdu.Decode(raw)
+		if err != nil || msg.ProcedureCode != pdu.ProcUEContextRelease || msg.Type != pdu.PDUTypeInitiatingMessage {
+			t.Fatalf("superseded binding got msg=%+v err=%v, want UE Context Release Command", msg, err)
+		}
+	case <-time.After(600 * time.Millisecond):
+		t.Fatal("superseded first resume binding was not released")
+	}
+
 	// Neither channel should receive anything further: not a duplicate on
 	// the current binding's channel (the stale first resume's goroutine
 	// waking up late and re-sending), nor anything on the first resume's
@@ -358,7 +370,7 @@ func TestResumeIdleUEFromInitialUE_OverlappingResumesDoNotSendStaleDuplicateICS(
 	case unexpected := <-ch2:
 		t.Fatalf("stale first resume sent a duplicate ICS on the current binding: %x", unexpected)
 	case unexpected := <-ch1:
-		t.Fatalf("stale first resume sent an unexpected ICS on its own channel: %x", unexpected)
+		t.Fatalf("stale first resume sent an unexpected message on its own channel: %x", unexpected)
 	case <-time.After(700 * time.Millisecond):
 	}
 }
@@ -1565,17 +1577,30 @@ func TestInitialUEMessageExtendedServiceRequestDuplicatePendingResumeRetransmits
 	}
 
 	srv.handleMessage(addr, pdu.BuildInitiatingMessage(pdu.ProcInitialUEMessage, aper.CriticalityIgnore, secondIEs))
-	select {
-	case second := <-ch:
-		msg, err := pdu.Decode(second)
-		if err != nil {
-			t.Fatalf("decode retransmitted ICS PDU: %v", err)
+	// The first connection (eNB UE ID 118) is superseded and released, then
+	// the ICS is sent on the new one.
+	sawRelease := false
+	for {
+		select {
+		case second := <-ch:
+			msg, err := pdu.Decode(second)
+			if err != nil {
+				t.Fatalf("decode PDU: %v", err)
+			}
+			if msg.Type == pdu.PDUTypeInitiatingMessage && msg.ProcedureCode == pdu.ProcUEContextRelease && !sawRelease {
+				sawRelease = true
+				continue
+			}
+			if msg.Type != pdu.PDUTypeInitiatingMessage || msg.ProcedureCode != pdu.ProcInitialContextSetup {
+				t.Fatalf("retransmit PDU got type=%s proc=%d, want InitialContextSetup", msg.Type, msg.ProcedureCode)
+			}
+		case <-time.After(200 * time.Millisecond):
+			t.Fatal("no retransmitted ICS Request PDU sent on duplicate Extended Service Request")
 		}
-		if msg.Type != pdu.PDUTypeInitiatingMessage || msg.ProcedureCode != pdu.ProcInitialContextSetup {
-			t.Fatalf("retransmit PDU got type=%s proc=%d, want InitialContextSetup", msg.Type, msg.ProcedureCode)
-		}
-	case <-time.After(200 * time.Millisecond):
-		t.Fatal("no retransmitted ICS Request PDU sent on duplicate Extended Service Request")
+		break
+	}
+	if !sawRelease {
+		t.Fatal("superseded first connection was not released")
 	}
 
 	realUE.Lock()

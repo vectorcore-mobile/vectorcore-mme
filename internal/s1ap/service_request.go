@@ -306,6 +306,7 @@ func (s *Server) handleServiceRequest(
 				s.sendUEContextReleaseCommand(oldENBAddr, realMmeUEID, oldENBUEID)
 				s.scheduleObsoleteS1BindingCleanup(realUE, oldBindingGeneration)
 			}
+			s.failDDNPagingIfPending(realUE, "service_request_rejected")
 			s.rejectServiceAndReleaseToIdle(realUE, tempUE, enbAddr, enbUEID, "ServiceRequest", log)
 			return
 		}
@@ -315,7 +316,6 @@ func (s *Server) handleServiceRequest(
 	}
 	newBindingGeneration := realUE.S1BindingGeneration
 	realUE.Unlock()
-	s.noteDDNServiceRequest(realUE, enbUEID, newBindingGeneration)
 	if obsoleteRelease {
 		log.Info("s1ap: authenticated S1 binding replacement reserved",
 			zap.Uint32("old_enb_ue_id", oldENBUEID), zap.Uint32("new_enb_ue_id", enbUEID),
@@ -331,13 +331,19 @@ func (s *Server) handleServiceRequest(
 	s.ueManager.Remove(tempUE)
 	if resumeErr != nil {
 		log.Warn("s1ap: Service Request rejected due to incomplete retained bearer policy", zap.Error(resumeErr))
+		s.failDDNPagingIfPending(realUE, "service_request_rejected")
 		s.rejectServiceAndReleaseToIdle(realUE, tempUE, enbAddr, enbUEID, "ServiceRequest", log)
 		return
 	}
 	if len(resumeBearers) == 0 {
+		s.failDDNPagingIfPending(realUE, "service_request_rejected")
 		s.rejectResumeWithoutBearers(realUE, enbAddr, enbUEID, "ServiceRequest", log)
 		return
 	}
+	// Only a Service Request that goes ahead answers the paging: a rejected
+	// one fails the DDN above, so the S-GW drops its buffer and the next
+	// downlink data opens a new DDN.
+	s.noteDDNServiceRequest(realUE, enbUEID, newBindingGeneration)
 
 	metrics.NASProceduresTotal.WithLabelValues("ServiceRequest", "attempt").Inc()
 	log.Info("s1ap: Service Request accepted, sending ICS resume",
@@ -541,10 +547,38 @@ func (s *Server) resumeIdleUEFromInitialUE(
 	realUE.StopTimer(uecontext.TimerT3413)
 	releasePending := realUE.S1ReleasePending
 	releaseENBID := realUE.S1ReleaseENBID
+	// As for a Service Request, a binding the UE left behind (an earlier
+	// connection, e.g. one still waiting for a resume's Initial Context
+	// Setup, or one being released) is superseded and released.
+	oldENBUEID := realUE.ENBS1APID
+	oldENBAddr := realUE.ENBGlobalID
+	oldBindingGeneration := realUE.S1BindingGeneration
+	obsoleteRelease := oldENBUEID != 0 && oldENBAddr != "" &&
+		(oldENBUEID != enbUEID || oldENBAddr != enbAddr)
+	if obsoleteRelease {
+		realUE.AddObsoleteS1Release(&uecontext.ObsoleteS1BindingRelease{
+			MMEUES1APID:       realUE.MMEUES1APID,
+			ENBS1APID:         oldENBUEID,
+			ENBAddr:           oldENBAddr,
+			BindingGeneration: oldBindingGeneration,
+			CleanupGeneration: oldBindingGeneration + 1,
+			Deadline:          time.Now().Add(30 * time.Second),
+		})
+	}
 	realUE.ENBS1APID = enbUEID
 	realUE.ENBGlobalID = enbAddr
 	realUE.S1BindingGeneration++
 	realUE.S1BindingState = uecontext.S1BindingActive
+	if obsoleteRelease {
+		// A release that belongs to the superseded connection must not delay
+		// or mutate the new binding.
+		realUE.S1ReleasePending = false
+		realUE.S1ReleaseENBID = 0
+		realUE.S1ReleaseENBAddr = ""
+		realUE.S1ReleaseGeneration = 0
+		releasePending = false
+		releaseENBID = 0
+	}
 	if tai != nil {
 		realUE.TAI = emmTAIFromS1AP(tai)
 	}
@@ -557,24 +591,40 @@ func (s *Server) resumeIdleUEFromInitialUE(
 		if err := s.createASSecuritySnapshotLocked(realUE, "service_request"); err != nil {
 			realUE.Unlock()
 			log.Warn("s1ap: resume AS security snapshot failed", zap.Error(err))
+			if obsoleteRelease {
+				s.sendUEContextReleaseCommand(oldENBAddr, realMmeUEID, oldENBUEID)
+				s.scheduleObsoleteS1BindingCleanup(realUE, oldBindingGeneration)
+			}
+			s.failDDNPagingIfPending(realUE, "service_request_rejected")
 			s.rejectServiceAndReleaseToIdle(realUE, tempUE, enbAddr, enbUEID, "ExtendedServiceRequest", log)
 			return
 		}
 	}
 	newBindingGeneration := realUE.S1BindingGeneration
 	realUE.Unlock()
-	s.noteDDNServiceRequest(realUE, enbUEID, newBindingGeneration)
+	if obsoleteRelease {
+		log.Info("s1ap: authenticated S1 binding replacement reserved",
+			zap.Uint32("old_enb_ue_id", oldENBUEID), zap.Uint32("new_enb_ue_id", enbUEID),
+			zap.String("old_remote", oldENBAddr), zap.String("new_remote", enbAddr),
+			zap.Uint64("old_binding_generation", oldBindingGeneration),
+			zap.Uint64("new_binding_generation", newBindingGeneration))
+		s.sendUEContextReleaseCommand(oldENBAddr, realMmeUEID, oldENBUEID)
+		s.scheduleObsoleteS1BindingCleanup(realUE, oldBindingGeneration)
+	}
 
 	s.ueManager.Remove(tempUE)
 	if resumeErr != nil {
 		log.Warn("s1ap: resume rejected due to incomplete retained bearer policy", zap.Error(resumeErr))
+		s.failDDNPagingIfPending(realUE, "service_request_rejected")
 		s.rejectServiceAndReleaseToIdle(realUE, tempUE, enbAddr, enbUEID, "ExtendedServiceRequest", log)
 		return
 	}
 	if len(resumeBearers) == 0 {
+		s.failDDNPagingIfPending(realUE, "service_request_rejected")
 		s.rejectResumeWithoutBearers(realUE, enbAddr, enbUEID, "ExtendedServiceRequest", log)
 		return
 	}
+	s.noteDDNServiceRequest(realUE, enbUEID, newBindingGeneration)
 
 	sendResumeICS := func() {
 		if err := s.SendInitialContextSetupWithBearers(realMmeUEID, nil, resumeBearers); err != nil {

@@ -179,3 +179,31 @@ func TestDDNFailureIndication_DeferredWakeTimeoutSendsUENotResponding(t *testing
 	fis := waitFailureIndications(t, mock, 1, fiWaitTimeout)
 	assertFI(t, fis[0], rwPeer, fiSGWS11TEID, gtpv2.CauseUEIsNotResponding, "")
 }
+
+// F: a Service Request answering the paging but rejected (here: nothing can
+// be resumed) must not mark the DDN completed. It fails, and the S-GW gets a
+// Failure Indication so the next downlink data opens a new DDN.
+func TestDDNFailedWhenServiceRequestRejected(t *testing.T) {
+	const addr = "10.10.40.20:36412"
+	srv, mock, ue := newIdleDDNFixture(t, addr, config.PagingConfig{
+		DDNEnabled: true, RetryInterval: time.Second, MaxAttempts: 1, TransactionTimeout: 5 * time.Second,
+	})
+	sendFIDDN(srv)
+	if len(mock.ackCalls) != 1 || mock.ackCalls[0].cause != gtpv2.CauseRequestAccepted {
+		t.Fatalf("DDN not accepted: %+v", mock.ackCalls)
+	}
+	ue.Lock()
+	ue.ENBGlobalID = ""
+	ue.SGWU_IP = nil // tunnel incomplete: nothing can be resumed
+	ue.PDNs["ims"].SGWU_TEID = 0
+	mmec, mtmsi := ue.GUTI.MMEC, ue.GUTI.MTMSI
+	ue.Unlock()
+
+	srv.handleServiceRequest(newTempUE(srv, addr, 4700), mmec, mtmsi, nil, true, nil, buildSRPDU(1))
+
+	if st, _ := ddnStatus(ue); st != uecontext.DDNPagingFailed {
+		t.Fatalf("DDN status = %q, want %q", st, uecontext.DDNPagingFailed)
+	}
+	fis := waitFailureIndications(t, mock, 1, fiWaitTimeout)
+	assertFI(t, fis[0], fiPeer, fiSGWS11TEID, gtpv2.CauseUnableToPageUE, "")
+}
