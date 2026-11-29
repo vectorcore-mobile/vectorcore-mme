@@ -117,6 +117,10 @@ func (s *Server) detachLocallyAfterReject(ue *uecontext.Context, reason string, 
 	if s.s6a != nil {
 		s.s6a.AbortSLgPositioning(mmeUEID)
 	}
+	// The VLR must stop paging this MME for the UE. No Purge UE: the UE
+	// re-attaches straight away, and a PUR racing its ULR could leave the
+	// HSS marking it purged.
+	s.sendSGsNetworkDetachIndication(ue, false, reason, log)
 	s.sendDeleteSessionsForDetach(ue)
 	if enbAddr != "" {
 		s.sendDetachUEContextReleaseCommand(ue, enbAddr, mmeUEID, enbUEID)

@@ -242,6 +242,13 @@ func (s *Server) onImplicitDetachExpiry(mmeID uint32, owner *uecontext.Context, 
 	metrics.NASProceduresTotal.WithLabelValues("ImplicitDetach", "expired").Inc()
 	metrics.ImplicitDetachExpiriesTotal.Inc()
 	s.log.Info("emm: implicit-detach timer expired; terminal cleanup claimed", zap.Uint32("mme_ue_id", mmeID), zap.String("imsi", imsi), zap.Uint64("timer_generation", generation))
+	// Tell the VLR and the HSS that this MME no longer serves the UE, so CS
+	// pages, SMS and subscriber data updates stop coming here (TS 29.118
+	// §5.6.2, TS 23.401 §5.3.8.3). PUR follows send_pur_on_detach.
+	s.sendSGsNetworkDetachIndication(ue, true, "implicit-detach", s.log)
+	if imsi != "" && s.s6a != nil {
+		s.sendPURForUE(ue)
+	}
 	// Existing detach code sends exactly one DSR for each PDN and tracks DSRsp.
 	s.sendDeleteSessionsForDetach(ue)
 	if s.detachedUEDeleteSessionsComplete(mmeID) {

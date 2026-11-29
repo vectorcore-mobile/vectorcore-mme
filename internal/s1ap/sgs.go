@@ -250,6 +250,53 @@ func (s *Server) sendSGsDetachIndicationForUE(ue *uecontext.Context, vlrName, im
 	return sentIMSIDetach
 }
 
+// sendSGsNetworkDetachIndication tells the VLR that the MME detached the UE
+// without a UE Detach Request, so the VLR stops routing CS pages and SMS to
+// this MME for a UE it no longer has a context for. An implicit detach (the
+// implicit detach timer expired, TS 24.301 §5.3.7) sends SGsAP-IMSI-DETACH-
+// INDICATION "implicit network initiated" (TS 29.118 §5.6.2); a local detach
+// after a reject sends SGsAP-EPS-DETACH-INDICATION "network initiated" (TS
+// 29.118 §5.4.2). As for a UE-initiated detach, the SGs association is SGs-
+// NULL after sending, whatever the acknowledgement. Nothing is sent for a UE
+// that has no SGs association. The caller must not hold the UE lock.
+func (s *Server) sendSGsNetworkDetachIndication(ue *uecontext.Context, implicit bool, reason string, log *zap.Logger) {
+	if !s.sgsCfg.Enabled || s.vlr == nil {
+		return
+	}
+	ue.Lock()
+	sgsState, vlrName, imsi := ue.SGsState, ue.SGsVLRName, ue.IMSI
+	ue.Unlock()
+	if sgsState == uecontext.SGsUENull || vlrName == "" || imsi == "" {
+		return
+	}
+	mmeName := s.MMEFQDNForSGs()
+	var err error
+	msg := "EPS-DETACH-INDICATION"
+	if implicit {
+		msg = "IMSI-DETACH-INDICATION"
+		err = s.vlr.SendIMSIDetachIndication(vlrName, sgsap.IMSIDetachIndication{
+			IMSI: imsi, MMEName: mmeName, DetachType: sgsap.NonEPSDetachImplicitNetworkInitiated,
+		})
+	} else {
+		err = s.vlr.SendEPSDetachIndication(vlrName, sgsap.EPSDetachIndication{
+			IMSI: imsi, MMEName: mmeName, DetachType: sgsap.EPSDetachNetworkInitiated,
+		})
+	}
+	if err != nil {
+		log.Warn("sgs: failed to send network-initiated "+msg,
+			zap.String("imsi", imsi), zap.String("vlr_name", vlrName), zap.String("reason", reason), zap.Error(err))
+	} else {
+		log.Info("sgs: network-initiated "+msg+" sent",
+			zap.String("imsi", imsi), zap.String("vlr_name", vlrName), zap.String("reason", reason))
+	}
+
+	ue.Lock()
+	ue.SGsState = uecontext.SGsUENull
+	ue.SGsVLRName = ""
+	ue.SGsLAI = nil
+	ue.Unlock()
+}
+
 // deferDetachAcceptForIMSIDetachAck holds an already-encoded Detach Accept
 // back until SGsAP-IMSI-DETACH-ACK arrives (HandleIMSIDetachAck) or the SGs
 // request timeout elapses, whichever comes first (TS 29.118 §5.5.2.2/
