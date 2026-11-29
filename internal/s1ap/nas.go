@@ -11,6 +11,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/vectorcore/mme/internal/asn1/aper"
 	"github.com/vectorcore/mme/internal/diameter/s13"
 	"github.com/vectorcore/mme/internal/gateway"
 	"github.com/vectorcore/mme/internal/gtpv2"
@@ -23,6 +24,7 @@ import (
 	"github.com/vectorcore/mme/internal/nas/security"
 	nastimer "github.com/vectorcore/mme/internal/nas/timer"
 	"github.com/vectorcore/mme/internal/s1ap/ies"
+	"github.com/vectorcore/mme/internal/s1ap/pdu"
 	"github.com/vectorcore/mme/internal/sgsap"
 	"github.com/vectorcore/mme/internal/uecontext"
 )
@@ -1823,15 +1825,32 @@ func (s *Server) sendDownlinkNASTransport(enbAddr string, mmeUEID, enbUEID uint3
 			zap.Uint8("pd", pd),
 			zap.Int("nas_len", len(nasPDU)))
 	}
-	if err := s.SendDownlinkNAS(mmeUEID, nasPDU); err != nil {
-		// Fall back to direct send if the UE context no longer has a route
-		s.log.Warn("s1ap: sendDownlinkNASTransport via SendDownlinkNAS failed, trying direct",
-			zap.Uint32("mme_ue_id", mmeUEID), zap.Error(err))
-		_ = enbAddr
-		_ = enbUEID
-		return err
+	// The UE's current binding is the given route: use the normal path, which
+	// also refreshes the Handover Restriction List.
+	if enbAddr == "" || enbUEID == 0 || s.ueBoundTo(mmeUEID, enbAddr, enbUEID) {
+		return s.SendDownlinkNAS(mmeUEID, nasPDU)
 	}
-	return nil
+	// Otherwise send on the route the caller named: a connection that is not
+	// (or no longer) the UE's binding, or whose context is already gone, e.g.
+	// a reject for a losing duplicate connection.
+	ieList := []pdu.ProtocolIE{
+		{ID: pdu.IEMMEUES1APID, Criticality: aper.CriticalityReject, Value: ies.EncodeMMEUEApID(mmeUEID)},
+		{ID: pdu.IEENBS1APID, Criticality: aper.CriticalityReject, Value: ies.EncodeENBUEApID(enbUEID)},
+		{ID: pdu.IENAS_PDU, Criticality: aper.CriticalityReject, Value: ies.EncodeNASPDU(nasPDU)},
+	}
+	return s.sendToAddr(enbAddr, pdu.BuildInitiatingMessage(pdu.ProcDownlinkNASTransport, aper.CriticalityIgnore, ieList))
+}
+
+// ueBoundTo reports whether mmeUEID names a live context whose current S1
+// binding is enbAddr/enbUEID.
+func (s *Server) ueBoundTo(mmeUEID uint32, enbAddr string, enbUEID uint32) bool {
+	ue, ok := s.ueManager.GetByMMEID(mmeUEID)
+	if !ok {
+		return false
+	}
+	ue.Lock()
+	defer ue.Unlock()
+	return ue.ENBGlobalID == enbAddr && ue.ENBS1APID == enbUEID
 }
 
 // algName converts a numeric algorithm ID to a name for PreferredAlgorithm.

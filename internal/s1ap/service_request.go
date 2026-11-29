@@ -237,7 +237,11 @@ func (s *Server) handleServiceRequest(
 				zap.Uint32("winning_enb_ue_id", currentENBUEID),
 				zap.String("winning_remote", currentENBAddr),
 				zap.Uint64("winning_binding_generation", currentGeneration))
-			s.sendServiceReject(realMmeUEID, enbUEID, enbAddr, emm.CauseNetworkFailure)
+			// This connection never became the UE's binding: reject and
+			// release it under the temporary context's MME UE S1AP ID, which
+			// the eNB has not yet paired with another connection.
+			s.sendServiceReject(tempMmeUEID, enbUEID, enbAddr, emm.CauseNetworkFailure)
+			s.releaseRejectedUE(tempUE, ies.CauseNASNormalRelease)
 			metrics.NASProceduresTotal.WithLabelValues("ServiceRequest", "reject").Inc()
 			return
 		}
@@ -290,11 +294,13 @@ func (s *Server) handleServiceRequest(
 	resumeBearers, resumeErr := s.serviceRequestResumeBearersLocked(realUE)
 	if resumeErr == nil && len(resumeBearers) > 0 {
 		if err := s.createASSecuritySnapshotLocked(realUE, "service_request"); err != nil {
-			realUE.AttachStep = uecontext.AttachStepNone
 			realUE.Unlock()
 			log.Warn("s1ap: Service Request AS security snapshot failed", zap.Error(err))
-			s.sendServiceReject(realMmeUEID, enbUEID, enbAddr, emm.CauseNetworkFailure)
-			metrics.NASProceduresTotal.WithLabelValues("ServiceRequest", "reject").Inc()
+			if obsoleteRelease {
+				s.sendUEContextReleaseCommand(oldENBAddr, realMmeUEID, oldENBUEID)
+				s.scheduleObsoleteS1BindingCleanup(realUE, oldBindingGeneration)
+			}
+			s.rejectServiceAndReleaseToIdle(realUE, tempUE, enbAddr, enbUEID, "ServiceRequest", log)
 			return
 		}
 	}
@@ -319,13 +325,7 @@ func (s *Server) handleServiceRequest(
 	s.ueManager.Remove(tempUE)
 	if resumeErr != nil {
 		log.Warn("s1ap: Service Request rejected due to incomplete retained bearer policy", zap.Error(resumeErr))
-		realUE.Lock()
-		realUE.SetEMMState(emm.StateRegistered)
-		realUE.SetECMState(emm.ECMIdle)
-		realUE.AttachStep = uecontext.AttachStepNone
-		realUE.Unlock()
-		s.sendServiceReject(realMmeUEID, enbUEID, enbAddr, emm.CauseNetworkFailure)
-		metrics.NASProceduresTotal.WithLabelValues("ServiceRequest", "reject").Inc()
+		s.rejectServiceAndReleaseToIdle(realUE, tempUE, enbAddr, enbUEID, "ServiceRequest", log)
 		return
 	}
 
@@ -522,12 +522,9 @@ func (s *Server) resumeIdleUEFromInitialUE(
 	resumeBearers, resumeErr := s.serviceRequestResumeBearersLocked(realUE)
 	if resumeErr == nil && len(resumeBearers) > 0 {
 		if err := s.createASSecuritySnapshotLocked(realUE, "service_request"); err != nil {
-			realUE.AttachStep = uecontext.AttachStepNone
 			realUE.Unlock()
-			s.ueManager.Remove(tempUE)
 			log.Warn("s1ap: resume AS security snapshot failed", zap.Error(err))
-			s.sendServiceReject(realMmeUEID, enbUEID, enbAddr, emm.CauseNetworkFailure)
-			metrics.NASProceduresTotal.WithLabelValues("ExtendedServiceRequest", "reject").Inc()
+			s.rejectServiceAndReleaseToIdle(realUE, tempUE, enbAddr, enbUEID, "ExtendedServiceRequest", log)
 			return
 		}
 	}
@@ -538,13 +535,7 @@ func (s *Server) resumeIdleUEFromInitialUE(
 	s.ueManager.Remove(tempUE)
 	if resumeErr != nil {
 		log.Warn("s1ap: resume rejected due to incomplete retained bearer policy", zap.Error(resumeErr))
-		realUE.Lock()
-		realUE.SetEMMState(emm.StateRegistered)
-		realUE.SetECMState(emm.ECMIdle)
-		realUE.AttachStep = uecontext.AttachStepNone
-		realUE.Unlock()
-		s.sendServiceReject(realMmeUEID, enbUEID, enbAddr, emm.CauseNetworkFailure)
-		metrics.NASProceduresTotal.WithLabelValues("ExtendedServiceRequest", "reject").Inc()
+		s.rejectServiceAndReleaseToIdle(realUE, tempUE, enbAddr, enbUEID, "ExtendedServiceRequest", log)
 		return
 	}
 
@@ -1267,6 +1258,26 @@ func (s *Server) handleActiveTAUReestablished(ue *uecontext.Context, log *zap.Lo
 			s.log.Warn("s1ap: ActiveTAU: SendMBR failed", zap.Error(err))
 		}
 	}
+}
+
+// rejectServiceAndReleaseToIdle rejects a Service Request (or Extended
+// Service Request) after the registered UE's S1 binding has already moved to
+// the new connection: the UE stays EMM-REGISTERED, the Service Reject goes
+// out on that connection, and the connection is released through the normal
+// preserved release, whose Release Complete returns the UE to ECM-IDLE with
+// its binding cleared. The temporary context is dropped.
+func (s *Server) rejectServiceAndReleaseToIdle(realUE, tempUE *uecontext.Context, enbAddr string, enbUEID uint32, procedure string, log *zap.Logger) {
+	realUE.Lock()
+	realUE.SetEMMState(emm.StateRegistered)
+	realUE.AttachStep = uecontext.AttachStepNone
+	realMmeUEID := realUE.MMEUES1APID
+	realUE.Unlock()
+	s.ueManager.Remove(tempUE)
+	s.sendServiceReject(realMmeUEID, enbUEID, enbAddr, emm.CauseNetworkFailure)
+	metrics.NASProceduresTotal.WithLabelValues(procedure, "reject").Inc()
+	log.Info("s1ap: releasing rejected service connection; UE stays registered",
+		zap.Uint32("mme_ue_id", realMmeUEID), zap.Uint32("enb_ue_id", enbUEID))
+	s.beginPreservedS1Release(realUE, enbAddr, enbUEID, ies.CauseGroupNAS, ies.CauseNASNormalRelease)
 }
 
 // sendServiceReject sends a plain NAS Service Reject via Downlink NAS Transport.

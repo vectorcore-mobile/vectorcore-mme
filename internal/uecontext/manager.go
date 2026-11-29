@@ -86,6 +86,9 @@ func (m *Manager) Remove(ctx *Context) {
 	m.byMMEID.Delete(ctx.MMEUES1APID)
 	ctx.mu.Lock()
 	ctx.CancelActivationTimers()
+	// Under the lock: concurrent removals (e.g. implicit-detach expiry and its
+	// cleanup timeout) would otherwise write the timer map at the same time.
+	ctx.StopAllTimers()
 	imsi := ctx.IMSI
 	guti := ctx.GUTI
 	pendingOldGUTI := ctx.PendingOldGUTI
@@ -103,7 +106,6 @@ func (m *Manager) Remove(ctx *Context) {
 	if pendingGUTI != nil {
 		m.deleteGUTIIfOwned(SerialiseGUTI(pendingGUTI), ctx)
 	}
-	ctx.StopAllTimers()
 }
 
 // UpdateIMSI updates the IMSI index for a context.

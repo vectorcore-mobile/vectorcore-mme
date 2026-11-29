@@ -5,6 +5,8 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/vectorcore/mme/internal/metrics"
+	"github.com/vectorcore/mme/internal/nas/emm"
 	"github.com/vectorcore/mme/internal/s1ap/ies"
 	"github.com/vectorcore/mme/internal/uecontext"
 )
@@ -90,4 +92,37 @@ func (s *Server) takeReleasedS1Connection(enbAddr string, mmeUEID, enbUEID uint3
 		return true
 	})
 	return found
+}
+
+// detachLocallyAfterReject finishes a registered UE that a reject has
+// deregistered on the UE side (e.g. TAU Reject #12): it follows the detach
+// lifecycle without a Detach Accept. Every PDN session is deleted, the S1
+// connection is released, and the context is removed on UE Context Release
+// Complete or when the detach release guard expires.
+func (s *Server) detachLocallyAfterReject(ue *uecontext.Context, reason string, log *zap.Logger) {
+	s.cancelReachabilityForDetach(ue)
+	ue.Lock()
+	mmeUEID, enbAddr, enbUEID, imsi := ue.MMEUES1APID, ue.ENBGlobalID, ue.ENBS1APID, ue.IMSI
+	ue.SetEMMState(emm.StateDeregisteredInitiated)
+	ue.AttachStep = uecontext.AttachStepNone
+	// Set before any DSR goes out: a fast S-GW answer must not remove the
+	// context while the eNB still owes a UE Context Release Complete.
+	ue.DetachS1ReleasePending = enbAddr != ""
+	ue.Unlock()
+	log.Info("emm: UE deregistered by reject; detaching locally",
+		zap.Uint32("mme_ue_id", mmeUEID),
+		zap.String("imsi", imsi),
+		zap.String("reason", reason))
+	metrics.NASProceduresTotal.WithLabelValues("LocalDetach", reason).Inc()
+	if s.s6a != nil {
+		s.s6a.AbortSLgPositioning(mmeUEID)
+	}
+	s.sendDeleteSessionsForDetach(ue)
+	if enbAddr != "" {
+		s.sendDetachUEContextReleaseCommand(ue, enbAddr, mmeUEID, enbUEID)
+		return
+	}
+	if s.detachedUEDeleteSessionsComplete(mmeUEID) {
+		s.cleanupDetachedUE(mmeUEID, reason)
+	}
 }

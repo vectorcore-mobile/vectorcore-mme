@@ -354,6 +354,9 @@ func (s *Server) processTrackingAreaUpdate(ue *uecontext.Context, inner []byte, 
 		log.Warn("nas: connected TAU: TAI not in configured list",
 			zap.Uint32("mme_ue_id", mmeUEID))
 		s.sendTAUReject(mmeUEID, emm.CauseTrackingAreaNotAllowed)
+		// #12 makes the UE delete its GUTI and enter EMM-DEREGISTERED
+		// (TS 24.301 §5.5.3.2.5): detach it locally as well.
+		s.detachLocallyAfterReject(ue, "tau-reject-ta-not-allowed", log)
 		return nil
 	}
 
