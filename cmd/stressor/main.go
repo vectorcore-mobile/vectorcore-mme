@@ -33,8 +33,8 @@ type Config struct {
 	ENBID       uint32
 	ENBIP       []byte // 4-byte IPv4 reported as eNB S1-U GTP-U address in ICS Response
 	IMSIBase    string
-	K           []byte               // 16-byte auth key (default for all UEs)
-	OPC         []byte               // 16-byte OPc (default for all UEs)
+	K           []byte // 16-byte auth key (default for all UEs)
+	OPC         []byte // 16-byte OPc (default for all UEs)
 	Credentials map[string][2][]byte // IMSI → [K, OPC] (per-UE override)
 	NumUEs      int
 	Rate        float64 // UEs per second
@@ -48,18 +48,18 @@ type Stats struct {
 }
 
 func main() {
-	mmeAddr := flag.String("mme", "127.0.0.1:36412", "MME S1AP address (host:port)")
-	numUEs := flag.Int("ues", 10, "total number of UEs to attach")
-	rate := flag.Float64("rate", 1.0, "UE attach rate (per second)")
-	mcc := flag.String("mcc", "204", "MCC (3 digits)")
-	mnc := flag.String("mnc", "95", "MNC (2 or 3 digits)")
-	tac := flag.Uint("tac", 1, "TAC (tracking area code)")
-	enbID := flag.Uint("enb-id", 0x0001, "eNB ID (macro 20-bit)")
-	enbS1UIP := flag.String("enb-s1u-ip", "127.0.0.1", "eNB S1-U GTP-U IPv4 address reported in ICS Response")
-	imsiBase := flag.String("imsi-base", "204950000000001", "IMSI of the first UE")
-	kHex := flag.String("k", "465B5CE8B199B49FAA5F0A2EE238A6BC", "K (hex, 32 chars) — default for all UEs")
-	opcHex := flag.String("opc", "E8ED289DEBA952E4283B54E88E6183CA", "OPC (hex, 32 chars) — default for all UEs")
-	credsFile := flag.String("credentials", "", "CSV file with per-UE credentials: imsi,k,opc")
+	mmeAddr   := flag.String("mme",          "127.0.0.1:36412",      "MME S1AP address (host:port)")
+	numUEs    := flag.Int("ues",             10,                      "total number of UEs to attach")
+	rate      := flag.Float64("rate",        1.0,                     "UE attach rate (per second)")
+	mcc       := flag.String("mcc",          "204",                   "MCC (3 digits)")
+	mnc       := flag.String("mnc",          "95",                    "MNC (2 or 3 digits)")
+	tac       := flag.Uint("tac",            1,                       "TAC (tracking area code)")
+	enbID     := flag.Uint("enb-id",         0x0001,                  "eNB ID (macro 20-bit)")
+	enbS1UIP  := flag.String("enb-s1u-ip",   "127.0.0.1",            "eNB S1-U GTP-U IPv4 address reported in ICS Response")
+	imsiBase  := flag.String("imsi-base",    "204950000000001",       "IMSI of the first UE")
+	kHex      := flag.String("k",            "465B5CE8B199B49FAA5F0A2EE238A6BC", "K (hex, 32 chars) — default for all UEs")
+	opcHex    := flag.String("opc",          "E8ED289DEBA952E4283B54E88E6183CA", "OPC (hex, 32 chars) — default for all UEs")
+	credsFile := flag.String("credentials",  "",                      "CSV file with per-UE credentials: imsi,k,opc")
 	flag.Parse()
 
 	k, err := hex.DecodeString(*kHex)

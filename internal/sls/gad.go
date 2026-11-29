@@ -79,7 +79,7 @@ func ConvertLocationEstimateToGAD(raw []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sls: degreesLatitude: %w", err)
 	}
-	lo, err := aper.DecodeConstrainedWholeNumber(r, -(1 << 23), (1<<23)-1)
+	lo, err := aper.DecodeConstrainedWholeNumber(r, -(1<<23), (1<<23)-1)
 	if err != nil {
 		return nil, fmt.Errorf("sls: degreesLongitude: %w", err)
 	}
