@@ -273,6 +273,9 @@ type Server struct {
 	// is accepted silently.
 	releasedS1Connections sync.Map
 	releasedS1TTL         time.Duration
+	// moReplayCache remembers recently delivered MO SMS (see mo_sms_replay.go).
+	moReplayOnce  sync.Once
+	moReplayCache *moReplayCache
 	// t3460 overrides the T3460 duration when non-zero (tests only).
 	t3460 time.Duration
 }

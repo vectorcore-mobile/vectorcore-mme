@@ -84,6 +84,7 @@ func TestIdleTAURacingImplicitDetachNeverAcceptsAVanishingContext(t *testing.T) 
 		ch := setupSendCapture(srv, addr)
 		guti := &emm.GUTI{PLMN: [3]byte{0x00, 0xF1, 0x10}, MMEGI: 1, MMEC: 1, MTMSI: 0x2468}
 		rec := testGUTIRecord("001010000000088", uecontext.SerialiseGUTI(guti), models.RecoveryStateDisconnected)
+		rec.MobileReachableDeadline = nil // stale record: implicit detach starts at once
 		srv.store = fakeRecoveryStore{ueRec: rec}
 
 		srv.handleIdleTAUMessage(newTempUE(srv, addr, 4000), nil, buildPlainTAUNASPDU(emm.EPSUpdateTypePeriodic, guti))

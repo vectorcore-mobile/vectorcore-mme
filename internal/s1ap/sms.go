@@ -405,7 +405,8 @@ func (s *Server) processUplinkSMS(ue *uecontext.Context, payload []byte) error {
 			response, sendErr = s.relayMemoryAvailable(ctx, ue, imsi, rpReference)
 		} else {
 			var result *smsservice.MOResult
-			result, sendErr = s.sms.HandleMO(ctx, imsi, msisdn, cp.RPDU)
+			result, sendErr = s.handleMOWithReplay(ctx, imsi, msisdn, cp.RPDU,
+				s.log.With(zap.Uint32("mme_ue_id", mmeUEID), zap.String("imsi", imsi), zap.Uint8("cp_transaction_id", cp.TI)))
 			if sendErr == nil {
 				s.log.Info("sms: received SGd MO-Forward-Short-Message-Answer",
 					zap.Uint32("mme_ue_id", mmeUEID), zap.String("imsi", imsi), zap.Uint8("cp_transaction_id", cp.TI))

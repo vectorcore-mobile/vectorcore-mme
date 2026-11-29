@@ -35,18 +35,23 @@ func (f fakeRecoveryStore) ListSessionRecoveryRecords(_ context.Context, imsi st
 	return f.sessions, nil
 }
 
+// testGUTIRecord returns a valid persisted record: its mobile-reachable
+// deadline is still ahead. A record without one is stale by design and sends
+// the recovered UE straight into implicit detach (see RestoreReachability).
 func testGUTIRecord(imsi, guti string, recoveryState string) *models.UERecoveryRecord {
+	reachableUntil := time.Now().UTC().Add(time.Hour)
 	return &models.UERecoveryRecord{
-		IMSI:             imsi,
-		MSISDN:           "15550001234",
-		CurrentGUTI:      guti,
-		RecoveryState:    recoveryState,
-		NASIntegrityAlg:  1,
-		NASCipheringAlg:  1,
-		NASKSI:           2,
-		UplinkNASCount:   10,
-		DownlinkNASCount: 20,
-		KASME:            make([]byte, 32),
+		MobileReachableDeadline: &reachableUntil,
+		IMSI:                    imsi,
+		MSISDN:                  "15550001234",
+		CurrentGUTI:             guti,
+		RecoveryState:           recoveryState,
+		NASIntegrityAlg:         1,
+		NASCipheringAlg:         1,
+		NASKSI:                  2,
+		UplinkNASCount:          10,
+		DownlinkNASCount:        20,
+		KASME:                   make([]byte, 32),
 	}
 }
 
@@ -88,9 +93,7 @@ func TestRecoverUEFromStore_ReconstructsContextAndArmsTimers(t *testing.T) {
 	if ue.GUTI == nil || uecontext.SerialiseGUTI(ue.GUTI) != guti {
 		t.Error("GUTI was not correctly reconstructed")
 	}
-	// Reachability is a "reachable" default with no persisted deadline in
-	// this record; RestoreReachability still runs and should not panic or
-	// leave the timer state inconsistent.
+	// RestoreReachability ran against the recovered context.
 	if ue.ReachabilityState == "" {
 		t.Error("RestoreReachability did not run against the recovered context")
 	}
@@ -213,11 +216,6 @@ func TestHandleIdleTAUMessage_RecoversUEFromPersistedStoreOnGUTIMiss(t *testing.
 	guti := &emm.GUTI{PLMN: [3]byte{0x00, 0xF1, 0x10}, MMEGI: 1, MMEC: 1, MTMSI: 0x1357}
 	gutiStr := uecontext.SerialiseGUTI(guti)
 	rec := testGUTIRecord("001010000000077", gutiStr, models.RecoveryStateDisconnected)
-	// A disconnected UE persisted with its reachability deadline still ahead.
-	// Without one, recovery correctly treats the record as stale and starts
-	// implicit detach, which would race this TAU.
-	reachableUntil := time.Now().UTC().Add(time.Hour)
-	rec.MobileReachableDeadline = &reachableUntil
 	// NASIntegrityAlg/NASCipheringAlg = 1 (EIA1/EEA1, SNOW 3G): this test
 	// exercises the real, encrypted+integrity-protected TAU Accept encode
 	// path with a genuinely derived (non-null) key, which is exactly the
