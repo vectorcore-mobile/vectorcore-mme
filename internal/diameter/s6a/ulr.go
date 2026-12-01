@@ -151,7 +151,7 @@ type apnConfigAVP struct {
 	ContextIdentifier       uint32                     `avp:"Context-Identifier"`
 	ServiceSelection        string                     `avp:"Service-Selection"`
 	MIP6AgentInfo           mip6AgentInfoAVP           `avp:"MIP6-Agent-Info"`
-	PDNGWAllocationType     int32                      `avp:"PDN-GW-Allocation-Type"`
+	PDNGWAllocationType     *int32                     `avp:"PDN-GW-Allocation-Type"` // nil: AVP absent
 	PDNType                 int32                      `avp:"PDN-Type"`
 	EPSSubscribedQoSProfile epsSubscribedQoSProfileAVP `avp:"EPS-Subscribed-QoS-Profile"`
 	AMBR                    ambrAVP                    `avp:"AMBR"`
@@ -180,7 +180,7 @@ func (p apnProfileAVP) apnConfigurations() map[string]gateway.APNConfiguration {
 			ServiceSelection:        selected.ServiceSelection,
 			MIPHomeAgentHost:        string(selected.MIP6AgentInfo.MIPHomeAgentHost.DestinationHost),
 			APNOIReplacement:        selected.APNOIReplacement,
-			PDNGWAllocationType:     &selected.PDNGWAllocationType,
+			PDNGWAllocationType:     copyInt32Ptr(selected.PDNGWAllocationType),
 			PDNType:                 pdnPolicyDefaultType(uint8(selected.PDNType)),
 			PDNTypePolicy:           uint8(selected.PDNType),
 			QCI:                     uint8(selected.EPSSubscribedQoSProfile.QoSClassIdentifier),
@@ -383,4 +383,12 @@ func pdnPolicyDefaultType(policy uint8) uint8 {
 	default:
 		return 1
 	}
+}
+
+func copyInt32Ptr(v *int32) *int32 {
+	if v == nil {
+		return nil
+	}
+	c := *v
+	return &c
 }

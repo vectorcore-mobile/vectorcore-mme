@@ -40,6 +40,10 @@ type APNConfiguration struct {
 	ServiceSelection    string
 	MIPHomeAgentAddress net.IP
 	MIPHomeAgentHost    string
+	// PDNGWAllocationType is PDN-GW-Allocation-Type (TS 29.272 §7.3.44:
+	// 0 STATIC, 1 DYNAMIC); nil when the AVP was absent. Per TS 29.272
+	// §5.2.1.1.2, MIP6-Agent-Info without it means a statically allocated
+	// PDN GW.
 	PDNGWAllocationType *int32
 	PDNType             uint8
 	// PDNTypePolicy is the Diameter APN-Configuration PDN-Type enum:
