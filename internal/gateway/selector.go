@@ -15,8 +15,16 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/vectorcore/mme/internal/config"
+	"github.com/vectorcore/mme/internal/metrics"
 	"github.com/vectorcore/mme/internal/plmn"
 )
+
+// ErrNoSubscribedPGWForHandover is returned by SelectPGWFor for a handover
+// request when the HSS provided no usable PDN GW for the APN and
+// gateway_selection.pgw.handover_requires_subscribed_pgw is set. Callers
+// reject with ESM cause #54 "PDN connection does not exist" (TS 24.301
+// §6.5.1.6 b; on attach inside ATTACH REJECT #19, §5.5.1.2.5).
+var ErrNoSubscribedPGWForHandover = errors.New("PGW selection: handover requested but the HSS provided no PDN GW for the APN")
 
 const (
 	NodeSGW = "sgw"
@@ -75,6 +83,11 @@ type PGWRequest struct {
 	Interface        LogicalInterface
 	APNOIReplacement string
 	APNConfig        *APNConfiguration
+	// Handover marks a PDN connection with request type "handover" from
+	// non-3GPP access. TS 23.401 §4.3.8.1: the PDN GW identity from the HSS
+	// is then used and no further PGW selection is performed, whatever
+	// prefer_s6a_static says.
+	Handover bool
 }
 
 type SubscriberProfile struct {
@@ -242,21 +255,28 @@ func (s *Selector) SelectPGWFor(ctx context.Context, req PGWRequest) (*Selection
 	if req.Interface == LogicalInterfaceS8 {
 		iface, service = "s8-gtp", ServicePGWS8GT
 	}
-	if s.cfg.GatewaySelection.PGW.PreferS6AStatic && apnCfg != nil {
-		if ip := normalizeIP(apnCfg.MIPHomeAgentAddress); ip != nil {
-			sel := &Selection{NodeType: NodePGW, Address: ip, Port: defaultGTPCPort, Interface: iface, Source: SourceS6A, Field: "MIP-Home-Agent-Address"}
+	if req.Handover || s.cfg.GatewaySelection.PGW.PreferS6AStatic {
+		if sel := s.selectS6APGW(ctx, apnCfg, iface); sel != nil {
+			if req.Handover {
+				metrics.PGWHandoverSelectionTotal.WithLabelValues("subscribed_pgw").Inc()
+			}
 			s.logSelection(sel)
 			return sel, nil
 		}
-		if strings.TrimSpace(apnCfg.MIPHomeAgentHost) != "" {
-			ip, err := s.resolveHostOnly(ctx, apnCfg.MIPHomeAgentHost)
-			if err == nil {
-				sel := &Selection{NodeType: NodePGW, Address: ip, Port: defaultGTPCPort, Hostname: strings.TrimSuffix(apnCfg.MIPHomeAgentHost, "."), Interface: iface, Source: SourceS6A, Field: "MIP-Home-Agent-Host"}
-				s.logSelection(sel)
-				return sel, nil
-			}
-			s.log.Warn("gateway selection: S6a PGW host resolution failed", zap.String("host", apnCfg.MIPHomeAgentHost), zap.Error(err))
+	}
+	if req.Handover {
+		if s.cfg.GatewaySelection.PGW.HandoverRequiresSubscribedPGW {
+			metrics.PGWHandoverSelectionTotal.WithLabelValues("rejected_no_subscribed_pgw").Inc()
+			s.log.Warn("gateway selection: handover PDN connection without a PDN GW from the HSS; rejecting",
+				zap.String("apn", apn))
+			return nil, ErrNoSubscribedPGWForHandover
 		}
+		// With more than one PGW the PGW chosen below may hold no session
+		// for the UE, and the Handover Indication then cannot preserve the
+		// UE's address.
+		metrics.PGWHandoverSelectionTotal.WithLabelValues("fallback_no_subscribed_pgw").Inc()
+		s.log.Warn("gateway selection: handover PDN connection without a PDN GW from the HSS; falling back to normal PGW selection",
+			zap.String("apn", apn))
 	}
 
 	dnsCfg := s.cfg.GatewaySelection.DNS
@@ -288,6 +308,26 @@ func (s *Selector) SelectPGWFor(ctx context.Context, req PGWRequest) (*Selection
 	err := errors.New("PGW selection failed: no S6a PGW, DNS disabled/failed, and no configured PGW address available")
 	s.log.Warn("gateway selection failed", zap.String("node_type", "PGW"), zap.String("source", SourceFailure), zap.Error(err))
 	return nil, err
+}
+
+// selectS6APGW returns the PDN GW from the HSS APN configuration
+// (MIP6-Agent-Info): the MIP-Home-Agent-Address if present, else the
+// resolved MIP-Home-Agent-Host; nil when neither is usable.
+func (s *Selector) selectS6APGW(ctx context.Context, apnCfg *APNConfiguration, iface string) *Selection {
+	if apnCfg == nil {
+		return nil
+	}
+	if ip := normalizeIP(apnCfg.MIPHomeAgentAddress); ip != nil {
+		return &Selection{NodeType: NodePGW, Address: ip, Port: defaultGTPCPort, Interface: iface, Source: SourceS6A, Field: "MIP-Home-Agent-Address"}
+	}
+	if strings.TrimSpace(apnCfg.MIPHomeAgentHost) != "" {
+		ip, err := s.resolveHostOnly(ctx, apnCfg.MIPHomeAgentHost)
+		if err == nil {
+			return &Selection{NodeType: NodePGW, Address: ip, Port: defaultGTPCPort, Hostname: strings.TrimSuffix(apnCfg.MIPHomeAgentHost, "."), Interface: iface, Source: SourceS6A, Field: "MIP-Home-Agent-Host"}
+		}
+		s.log.Warn("gateway selection: S6a PGW host resolution failed", zap.String("host", apnCfg.MIPHomeAgentHost), zap.Error(err))
+	}
+	return nil
 }
 
 // APNOperatorIdentifier supplies the HPLMN operator identifier unless the HSS

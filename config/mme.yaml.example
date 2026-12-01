@@ -278,6 +278,12 @@ gateway_selection:
   pgw:
     pgw_address: "127.0.0.4:2123"
     prefer_s6a_static: true
+    # Handover from non-3GPP access (PDN request type "handover"): the PGW
+    # from the HSS (MIP6-Agent-Info) is always used. When the HSS has none:
+    # false = fall back to normal PGW selection (still sends Handover
+    # Indication); true = reject with ESM cause #54 (attach: ATTACH REJECT
+    # #19). Enable only once the HSS/AAA provide the Wi-Fi PGW.
+    handover_requires_subscribed_pgw: false
 
 database:
   mode: "persistent"   # memory | persistent

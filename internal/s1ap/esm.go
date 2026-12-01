@@ -3,6 +3,7 @@ package s1ap
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"sort"
@@ -423,7 +424,17 @@ func (s *Server) handlePDNConnectivityRequest(ue *uecontext.Context, req *esm.PD
 			}
 			iface = gateway.LogicalInterfaceS8
 		}
-		pgwSel, err := s.gatewaySel.SelectPGWFor(selCtx, gateway.PGWRequest{APN: requestedAPN, HPLMN: roamingState.HPLMN, ServingPLMN: roamingState.ServingPLMN, ServingTAC: ulitac, Interface: iface, APNConfig: &gtwCfg, APNOIReplacement: effectiveAPNOIReplacement})
+		pgwSel, err := s.gatewaySel.SelectPGWFor(selCtx, gateway.PGWRequest{APN: requestedAPN, HPLMN: roamingState.HPLMN, ServingPLMN: roamingState.ServingPLMN, ServingTAC: ulitac, Interface: iface, APNConfig: &gtwCfg, APNOIReplacement: effectiveAPNOIReplacement, Handover: handoverIndicationForRequestType(req.RequestType)})
+		if errors.Is(err, gateway.ErrNoSubscribedPGWForHandover) {
+			// TS 24.301 §6.5.1.6 b): handover, and the MME has no
+			// information about that PDN connection.
+			log.Warn("s1ap: rejecting handover PDN Connectivity Request: no PDN GW from the HSS for the APN",
+				zap.String("apn", requestedAPN))
+			ue.Lock()
+			releaseEBIReservationLocked(ue, ebi, pendingReservationID)
+			ue.Unlock()
+			return s.sendESMReject(ue, req.ProcedureTransactionID, esm.ESMCausePDNConnectionDoesNotExist, log)
+		}
 		if err != nil {
 			log.Warn("s1ap: PGW selection failed for PDN request", zap.Error(err))
 			return s.sendESMReject(ue, req.ProcedureTransactionID, esm.ESMCauseMissingOrUnknownAPN, log)
@@ -1005,6 +1016,17 @@ func releasePendingPDNReservationLocked(ue *uecontext.Context, pdn *uecontext.PD
 		return
 	}
 	delete(ue.EBIReservations, pdn.DefaultEBI)
+}
+
+// releaseEBIReservationLocked drops the default-bearer EBI reservation made
+// for a PDN request that is rejected before its PDN context exists.
+func releaseEBIReservationLocked(ue *uecontext.Context, ebi uint8, transactionID string) {
+	if ebi == 0 {
+		return
+	}
+	if res, ok := ue.EBIReservations[ebi]; ok && res.TransactionID == transactionID {
+		delete(ue.EBIReservations, ebi)
+	}
 }
 
 func findPDNByLinkedEBILocked(ue *uecontext.Context, linkedEBI uint8) *uecontext.PDNContext {

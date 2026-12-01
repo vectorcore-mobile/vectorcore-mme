@@ -104,6 +104,16 @@ var (
 		Help:      "Total GTPv2-C S11 messages, split by procedure and result.",
 	}, []string{"procedure", "result"})
 
+	// PGWHandoverSelectionTotal counts PGW selections for handover PDN
+	// connections (non-3GPP access → E-UTRAN) by result: subscribed_pgw,
+	// fallback_no_subscribed_pgw, rejected_no_subscribed_pgw.
+	PGWHandoverSelectionTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "mme",
+		Subsystem: "gateway",
+		Name:      "pgw_handover_selection_total",
+		Help:      "PGW selections for non-3GPP to E-UTRAN handover PDN connections, by result.",
+	}, []string{"result"})
+
 	// UE metrics
 	AttachedUEs = promauto.NewGauge(prometheus.GaugeOpts{
 		Namespace: "mme",

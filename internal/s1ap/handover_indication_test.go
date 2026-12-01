@@ -7,6 +7,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/vectorcore/mme/internal/config"
 	"github.com/vectorcore/mme/internal/gateway"
 	"github.com/vectorcore/mme/internal/gtpv2"
 	"github.com/vectorcore/mme/internal/nas"
@@ -534,6 +535,145 @@ func TestAttachRejectsHandoverOfEmergencyBearerServices(t *testing.T) {
 	}
 	if got, want := esmContainer[3], uint8(54); got != want {
 		t.Fatalf("ESM cause got %d, want 54", got)
+	}
+	if _, ok := srv.ueManager.GetByMMEID(mmeUEID); ok {
+		t.Fatal("UE still present after attach reject")
+	}
+}
+
+func handoverSelector(requireSubscribedPGW bool) *gateway.Selector {
+	return gateway.NewSelector(config.Config{
+		NF: config.NFConfig{MCC: "311", MNC: "435"},
+		GatewaySelection: config.GatewaySelectionConfig{
+			SGW: config.GatewaySelectionSGWConfig{SGWAddress: "10.90.250.59:2123"},
+			PGW: config.GatewaySelectionPGWConfig{
+				PGWAddress:                    "10.90.250.99:2123",
+				PreferS6AStatic:               false,
+				HandoverRequiresSubscribedPGW: requireSubscribedPGW,
+			},
+		},
+	}, zap.NewNop())
+}
+
+// M5: a handover PDN connection goes to the HSS PGW (even with
+// prefer_s6a_static off); without one it is rejected with #54 when
+// handover_requires_subscribed_pgw is on, else normal selection with HI.
+func TestStandalonePDNConnectivityHandoverPGWSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		require    bool
+		hssPGW     net.IP
+		wantReject bool
+		wantPGW    string
+	}{
+		{"HSS PGW used", true, net.ParseIP("10.90.250.92"), false, "10.90.250.92"},
+		{"no HSS PGW, option off, fallback", false, nil, false, "10.90.250.99"},
+		{"no HSS PGW, option on, reject #54", true, nil, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := &capturingCSRS11{}
+			srv := newTAUTestServer()
+			srv.s11 = mock
+			srv.gatewaySel = handoverSelector(tc.require)
+			const remoteAddr = "10.0.0.26:36412"
+			ch := setupSendCapture(srv, remoteAddr)
+			ue := srv.ueManager.Allocate()
+			ue.Lock()
+			ue.IMSI = "311435300070599"
+			ue.ENBGlobalID = remoteAddr
+			ue.ENBS1APID = 226
+			ue.KNASint = make([]byte, 16)
+			ue.KNASenc = make([]byte, 16)
+			ue.ECMState = emm.ECMConnected
+			ue.SubscriberAPNs = []string{"ims"}
+			ue.SubscriberAPNConfigs = map[string]uecontext.SubscriberAPNConfig{
+				"ims": {ServiceSelection: "ims", PDNType: gtpv2.PDNTypeIPv4, QCI: 5, ARPPriority: 1,
+					APNAMBRUp: 100_000, APNAMBRDown: 100_000, MIPHomeAgentAddress: tc.hssPGW},
+			}
+			ue.Unlock()
+
+			result := &nas.DecodeResult{Plain: []byte{
+				0x02, 0x04, esm.MsgPDNConnectivityRequest, 0x10 | esm.RequestTypeHandover,
+				0x28, 0x04, 0x03, 'i', 'm', 's',
+			}}
+			if err := srv.processESM(ue, result, zap.NewNop()); err != nil {
+				t.Fatalf("processESM: %v", err)
+			}
+			if tc.wantReject {
+				if len(mock.csrCalls) != 0 {
+					t.Fatalf("CSR calls got %d, want 0", len(mock.csrCalls))
+				}
+				var raw []byte
+				select {
+				case raw = <-ch:
+				case <-time.After(100 * time.Millisecond):
+					t.Fatal("no PDN Connectivity Reject sent")
+				}
+				plain := decodeDownlinkNASFromRawPDU(t, raw)[6:]
+				if plain[2] != esm.MsgPDNConnectivityReject || plain[3] != 54 {
+					t.Fatalf("reject got type %#x cause %d, want PDN Connectivity Reject #54", plain[2], plain[3])
+				}
+				ue.Lock()
+				defer ue.Unlock()
+				if ue.PendingPDN != nil || len(ue.EBIReservations) != 0 {
+					t.Fatalf("reject left state: PendingPDN=%+v reservations=%v", ue.PendingPDN, ue.EBIReservations)
+				}
+				return
+			}
+			if len(mock.csrCalls) != 1 {
+				t.Fatalf("CSR calls got %d, want 1", len(mock.csrCalls))
+			}
+			csr := mock.csrCalls[0]
+			if csr.PGWIP.String() != tc.wantPGW || !csr.HandoverIndication {
+				t.Fatalf("CSR PGW %s HI %t, want PGW %s with HI", csr.PGWIP, csr.HandoverIndication, tc.wantPGW)
+			}
+		})
+	}
+}
+
+// M5a on attach: ATTACH REJECT #19 with PDN CONNECTIVITY REJECT #54.
+func TestAttachHandoverWithoutHSSPGWRejected(t *testing.T) {
+	mock := &capturingCSRS11{}
+	srv := newTestServer(mock)
+	srv.gatewaySel = handoverSelector(true)
+	const remoteAddr = "10.0.0.33:36412"
+	ch := registerTestENBWithChan(srv, remoteAddr)
+	ue := allocateTestUE(srv, remoteAddr, 0, false)
+	ue.Lock()
+	ue.AttachStep = uecontext.AttachStepWaitingULA
+	ue.PDNRequestPTI = 2
+	ue.PDNRequestType = esm.RequestTypeHandover
+	mmeUEID := ue.MMEUES1APID
+	ue.Unlock()
+
+	profile := &gateway.SubscriberProfile{
+		DefaultContextID: 1,
+		APNs: map[string]gateway.APNConfiguration{
+			"internet": {ContextIdentifier: 1, ServiceSelection: "internet", PDNType: gtpv2.PDNTypeIPv4,
+				QCI: 9, ARPPriority: 8, APNAMBRDown: 512, APNAMBRUp: 384},
+		},
+		UEAMBRDown: 256,
+		UEAMBRUp:   1024,
+	}
+	srv.HandleULAResultWithSubscriberProfile(mmeUEID, "15551234567", profile, nil)
+
+	if len(mock.csrCalls) != 0 {
+		t.Fatalf("CSR calls got %d, want 0", len(mock.csrCalls))
+	}
+	var raw []byte
+	select {
+	case raw = <-ch:
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("no Attach Reject sent")
+	}
+	gotNAS := decodeDownlinkNASFromRawPDU(t, raw)
+	if gotNAS[1] != emm.MsgAttachReject || gotNAS[2] != 19 {
+		t.Fatalf("got NAS type %#x cause %d, want ATTACH REJECT #19", gotNAS[1], gotNAS[2])
+	}
+	esmLen := int(gotNAS[4])<<8 | int(gotNAS[5])
+	esmContainer := gotNAS[6 : 6+esmLen]
+	if esmContainer[1] != 2 || esmContainer[2] != esm.MsgPDNConnectivityReject || esmContainer[3] != 54 {
+		t.Fatalf("ESM container % x, want PDN Connectivity Reject PTI 2 #54", esmContainer)
 	}
 	if _, ok := srv.ueManager.GetByMMEID(mmeUEID); ok {
 		t.Fatal("UE still present after attach reject")

@@ -563,6 +563,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 		ue.PDNRequestType = esm.RequestTypeInitial
 	}
 	requestedAPN := ue.PDNRequestAPN
+	pdnPTI := ue.PDNRequestPTI
 	ue.Unlock()
 	if attachHIGuard != "" {
 		log.Warn("s1ap: attach PDN request type is handover but the attach PDN is not the requested APN; sending Create Session Request without Handover Indication",
@@ -605,7 +606,18 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 			}
 			iface = gateway.LogicalInterfaceS8
 		}
-		pgwSel, err := s.gatewaySel.SelectPGWFor(selCtx, gateway.PGWRequest{APN: apn, HPLMN: roamingState.HPLMN, ServingPLMN: roamingState.ServingPLMN, ServingTAC: ulitac, Interface: iface, APNConfig: apnConfig, APNOIReplacement: apnConfig.APNOIReplacement})
+		pgwSel, err := s.gatewaySel.SelectPGWFor(selCtx, gateway.PGWRequest{APN: apn, HPLMN: roamingState.HPLMN, ServingPLMN: roamingState.ServingPLMN, ServingTAC: ulitac, Interface: iface, APNConfig: apnConfig, APNOIReplacement: apnConfig.APNOIReplacement, Handover: attachHI})
+		if errors.Is(err, gateway.ErrNoSubscribedPGWForHandover) {
+			// TS 24.301 §6.5.1.6 b) inside §5.5.1.2.5: ATTACH REJECT #19
+			// "ESM failure" with PDN CONNECTIVITY REJECT #54.
+			log.Warn("s1ap: rejecting handover attach: no PDN GW from the HSS for the APN",
+				zap.String("apn", apn))
+			metrics.NASProceduresTotal.WithLabelValues("Attach", "handover_no_subscribed_pgw").Inc()
+			esmReject := esm.EncodePDNConnectivityReject(pdnPTI, esm.ESMCausePDNConnectionDoesNotExist)
+			s.sendDownlinkNASTransport(enbAddr, mmeID, enbUEID, emm.EncodeAttachRejectWithESMContainer(emm.CauseESMFailure, esmReject))
+			s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
+			return
+		}
 		if err != nil {
 			log.Error("s1ap: PGW selection failed", zap.Error(err))
 			rejectPDU := emm.EncodeAttachReject(emm.CauseNetworkFailure)
