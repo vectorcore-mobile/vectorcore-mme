@@ -114,6 +114,17 @@ var (
 		Help:      "PGW selections for non-3GPP to E-UTRAN handover PDN connections, by result.",
 	}, []string{"result"})
 
+	// PGWSubscribedFallbackTotal counts attempts to select a PGW anew after
+	// a dynamically allocated HSS PGW failed the Create Session Request of
+	// an initial request, by result: retried, same_pgw, selection_failed,
+	// send_failed.
+	PGWSubscribedFallbackTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "mme",
+		Subsystem: "gateway",
+		Name:      "pgw_subscribed_fallback_total",
+		Help:      "Re-selections after a dynamic HSS PDN GW failed an initial Create Session Request, by result.",
+	}, []string{"result"})
+
 	// UE metrics
 	AttachedUEs = promauto.NewGauge(prometheus.GaugeOpts{
 		Namespace: "mme",

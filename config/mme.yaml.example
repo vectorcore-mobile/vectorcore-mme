@@ -277,6 +277,8 @@ gateway_selection:
     sgw_address: "127.0.0.3:2123"
   pgw:
     pgw_address: "127.0.0.4:2123"
+    # A DYNAMIC HSS PGW that fails an initial Create Session Request (cause
+    # 72/73/100) is replaced once by normal selection; a STATIC one is not.
     prefer_s6a_static: true
     # Handover from non-3GPP access (PDN request type "handover"): the PGW
     # from the HSS (MIP6-Agent-Info) is always used. When the HSS has none:

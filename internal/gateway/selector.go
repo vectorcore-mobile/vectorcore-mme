@@ -94,6 +94,31 @@ type PGWRequest struct {
 	// is then used and no further PGW selection is performed, whatever
 	// prefer_s6a_static says.
 	Handover bool
+	// ExcludeSubscribedPGW skips the HSS PDN GW: set when a dynamically
+	// allocated HSS PGW failed for an initial request and normal selection
+	// is retried (see SubscribedPGWFallbackAllowed).
+	ExcludeSubscribedPGW bool
+}
+
+// PDN-GW-Allocation-Type values (TS 29.272 §7.3.44).
+const (
+	PDNGWAllocationStatic  int32 = 0
+	PDNGWAllocationDynamic int32 = 1
+)
+
+// SubscribedPGWFallbackAllowed reports whether, after sel failed to set up
+// the PDN connection, the MME may select a PGW anew for req. TS 23.401
+// §4.3.8.1: a PDN GW identity from the HSS is mandatory for handover and when
+// statically allocated (PDN-GW-Allocation-Type STATIC, or absent:
+// TS 29.272 §5.2.1.1.2); a dynamically allocated one may be used or a new
+// PGW selected for an initial request. Only a selection that took the HSS
+// PGW qualifies.
+func SubscribedPGWFallbackAllowed(sel *Selection, req PGWRequest) bool {
+	if sel == nil || sel.Source != SourceS6A || req.Handover || req.ExcludeSubscribedPGW || req.APNConfig == nil {
+		return false
+	}
+	t := req.APNConfig.PDNGWAllocationType
+	return t != nil && *t == PDNGWAllocationDynamic
 }
 
 type SubscriberProfile struct {
@@ -261,7 +286,7 @@ func (s *Selector) SelectPGWFor(ctx context.Context, req PGWRequest) (*Selection
 	if req.Interface == LogicalInterfaceS8 {
 		iface, service = "s8-gtp", ServicePGWS8GT
 	}
-	if req.Handover || s.cfg.GatewaySelection.PGW.PreferS6AStatic {
+	if !req.ExcludeSubscribedPGW && (req.Handover || s.cfg.GatewaySelection.PGW.PreferS6AStatic) {
 		if sel := s.selectS6APGW(ctx, apnCfg, iface); sel != nil {
 			if req.Handover {
 				metrics.PGWHandoverSelectionTotal.WithLabelValues("subscribed_pgw").Inc()
@@ -270,7 +295,7 @@ func (s *Selector) SelectPGWFor(ctx context.Context, req PGWRequest) (*Selection
 			return sel, nil
 		}
 	}
-	if req.Handover {
+	if req.Handover && !req.ExcludeSubscribedPGW {
 		if s.cfg.GatewaySelection.PGW.HandoverRequiresSubscribedPGW {
 			metrics.PGWHandoverSelectionTotal.WithLabelValues("rejected_no_subscribed_pgw").Inc()
 			s.log.Warn("gateway selection: handover PDN connection without a PDN GW from the HSS; rejecting",

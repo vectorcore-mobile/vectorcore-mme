@@ -586,6 +586,8 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 	sgwAddr := ""
 	pgwIP := net.IP(s.pgwIP)
 	pgwHost, pgwFromHSS := "", false
+	var pgwSelReq gateway.PGWRequest
+	var pgwSelected *gateway.Selection
 	if s.gatewaySel != nil {
 		selCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -607,7 +609,8 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 			}
 			iface = gateway.LogicalInterfaceS8
 		}
-		pgwSel, err := s.gatewaySel.SelectPGWFor(selCtx, gateway.PGWRequest{APN: apn, HPLMN: roamingState.HPLMN, ServingPLMN: roamingState.ServingPLMN, ServingTAC: ulitac, Interface: iface, APNConfig: apnConfig, APNOIReplacement: apnConfig.APNOIReplacement, Handover: attachHI})
+		pgwSelReq = gateway.PGWRequest{APN: apn, HPLMN: roamingState.HPLMN, ServingPLMN: roamingState.ServingPLMN, ServingTAC: ulitac, Interface: iface, APNConfig: apnConfig, APNOIReplacement: apnConfig.APNOIReplacement, Handover: attachHI}
+		pgwSel, err := s.gatewaySel.SelectPGWFor(selCtx, pgwSelReq)
 		if errors.Is(err, gateway.ErrNoSubscribedPGWForHandover) {
 			// TS 24.301 §6.5.1.6 b) inside §5.5.1.2.5: ATTACH REJECT #19
 			// "ESM failure" with PDN CONNECTIVITY REJECT #54.
@@ -629,6 +632,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 		sgwAddr = sgwSel.UDPAddr()
 		pgwIP = pgwSel.Address
 		pgwHost, pgwFromHSS = pgwSel.Hostname, pgwSel.Source == gateway.SourceS6A
+		pgwSelected = pgwSel
 		ue.Lock()
 		ue.SGWAddress = sgwAddr
 		if ue.PendingPDN != nil {
@@ -693,7 +697,9 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 			zap.String("apn", apn),
 			zap.String("pgw", pgwIP.String()))
 	}
+	s.armPGWFallback(mmeID, pgwSelected, pgwSelReq, csr, true)
 	if err := s.s11.SendCSR(mmeID, csr); err != nil {
+		s.disarmPGWFallback(mmeID)
 		log.Error("s1ap: SendCSR failed", zap.Error(err))
 		rejectPDU := emm.EncodeAttachReject(emm.CauseNetworkFailure)
 		ue, ok2 := s.ueManager.GetByMMEID(mmeID)
@@ -726,7 +732,11 @@ func (s *Server) HandleCSRResult(mmeUEID uint32, resp *gtpv2.CreateSessionRespon
 
 	ue, ok := s.ueManager.GetByMMEID(mmeUEID)
 	if !ok {
+		s.disarmPGWFallback(mmeUEID)
 		log.Warn("s1ap: HandleCSRResult: UE not found")
+		return
+	}
+	if s.retryCSRWithoutSubscribedPGW(ue, mmeUEID, resp, err, log) {
 		return
 	}
 

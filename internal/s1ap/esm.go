@@ -402,6 +402,8 @@ func (s *Server) handlePDNConnectivityRequest(ue *uecontext.Context, req *esm.PD
 	pgwIP := net.IP(s.pgwIP)
 	pgwSource := "static"
 	pgwHost := ""
+	var pgwSelReq gateway.PGWRequest
+	var pgwSelected *gateway.Selection
 	if s.gatewaySel != nil {
 		selCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -426,7 +428,8 @@ func (s *Server) handlePDNConnectivityRequest(ue *uecontext.Context, req *esm.PD
 			}
 			iface = gateway.LogicalInterfaceS8
 		}
-		pgwSel, err := s.gatewaySel.SelectPGWFor(selCtx, gateway.PGWRequest{APN: requestedAPN, HPLMN: roamingState.HPLMN, ServingPLMN: roamingState.ServingPLMN, ServingTAC: ulitac, Interface: iface, APNConfig: &gtwCfg, APNOIReplacement: effectiveAPNOIReplacement, Handover: handoverIndicationForRequestType(req.RequestType)})
+		pgwSelReq = gateway.PGWRequest{APN: requestedAPN, HPLMN: roamingState.HPLMN, ServingPLMN: roamingState.ServingPLMN, ServingTAC: ulitac, Interface: iface, APNConfig: &gtwCfg, APNOIReplacement: effectiveAPNOIReplacement, Handover: handoverIndicationForRequestType(req.RequestType)}
+		pgwSel, err := s.gatewaySel.SelectPGWFor(selCtx, pgwSelReq)
 		if errors.Is(err, gateway.ErrNoSubscribedPGWForHandover) {
 			// TS 24.301 §6.5.1.6 b): handover, and the MME has no
 			// information about that PDN connection.
@@ -445,6 +448,7 @@ func (s *Server) handlePDNConnectivityRequest(ue *uecontext.Context, req *esm.PD
 		pgwIP = pgwSel.Address
 		pgwSource = pgwSel.Source
 		pgwHost = pgwSel.Hostname
+		pgwSelected = pgwSel
 		_ = iface
 	}
 
@@ -521,7 +525,9 @@ func (s *Server) handlePDNConnectivityRequest(ue *uecontext.Context, req *esm.PD
 			zap.Uint8("request_type", req.RequestType),
 			zap.String("pgw", net.IP(pgwIP).String()))
 	}
+	s.armPGWFallback(mmeID, pgwSelected, pgwSelReq, csr, false)
 	if err := s.s11.SendCSR(mmeID, csr); err != nil {
+		s.disarmPGWFallback(mmeID)
 		ue.Lock()
 		if ue.PendingPDN == pdn {
 			ue.PendingPDN = nil

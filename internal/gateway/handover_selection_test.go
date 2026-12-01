@@ -122,3 +122,40 @@ func TestSelectPGWForInitialIgnoresHandoverOption(t *testing.T) {
 		t.Fatalf("selection source = %s, want %s", got.Source, SourceStaticYAML)
 	}
 }
+
+func TestSubscribedPGWFallbackAllowed(t *testing.T) {
+	dyn, static := PDNGWAllocationDynamic, PDNGWAllocationStatic
+	hssSel := &Selection{Source: SourceS6A, Address: wifiPGW}
+	for _, tc := range []struct {
+		name string
+		sel  *Selection
+		req  PGWRequest
+		want bool
+	}{
+		{"dynamic initial", hssSel, PGWRequest{APNConfig: &APNConfiguration{PDNGWAllocationType: &dyn}}, true},
+		{"dynamic handover", hssSel, PGWRequest{Handover: true, APNConfig: &APNConfiguration{PDNGWAllocationType: &dyn}}, false},
+		{"static", hssSel, PGWRequest{APNConfig: &APNConfiguration{PDNGWAllocationType: &static}}, false},
+		{"absent = static", hssSel, PGWRequest{APNConfig: &APNConfiguration{}}, false},
+		{"not the HSS PGW", &Selection{Source: SourceStaticYAML}, PGWRequest{APNConfig: &APNConfiguration{PDNGWAllocationType: &dyn}}, false},
+		{"already a fallback", hssSel, PGWRequest{ExcludeSubscribedPGW: true, APNConfig: &APNConfiguration{PDNGWAllocationType: &dyn}}, false},
+		{"no selection", nil, PGWRequest{APNConfig: &APNConfiguration{PDNGWAllocationType: &dyn}}, false},
+	} {
+		if got := SubscribedPGWFallbackAllowed(tc.sel, tc.req); got != tc.want {
+			t.Errorf("%s: got %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestSelectPGWForExcludeSubscribedPGW(t *testing.T) {
+	sel := NewSelector(staticOnlyConfig(true, false), zap.NewNop())
+	got, err := sel.SelectPGWFor(context.Background(), PGWRequest{
+		APN: "ims", Interface: LogicalInterfaceS5, ExcludeSubscribedPGW: true,
+		APNConfig: &APNConfiguration{ServiceSelection: "ims", MIPHomeAgentAddresses: []net.IP{wifiPGW}},
+	})
+	if err != nil {
+		t.Fatalf("SelectPGWFor: %v", err)
+	}
+	if got.Source != SourceStaticYAML || got.UDPAddr() != "127.0.0.4:2123" {
+		t.Fatalf("selection = source %s addr %s, want the static PGW", got.Source, got.UDPAddr())
+	}
+}

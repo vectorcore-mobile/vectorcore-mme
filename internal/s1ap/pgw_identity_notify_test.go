@@ -236,3 +236,25 @@ func TestAttachCSRResultCarriesPGWSelection(t *testing.T) {
 		t.Fatalf("attach PDN PGW selection = %+v", pdn)
 	}
 }
+
+// A static pgw_address leaves the configured IP literal as the selection
+// hostname; it is no FQDN, so the NOR carries the address and the Visited
+// Network Identifier instead of a MIP-Home-Agent-Host.
+func TestPGWIdentityNotifyIgnoresIPLiteralHost(t *testing.T) {
+	srv := newTestServer(&mockS11{})
+	srv.nfCfg.MCC, srv.nfCfg.MNC = "311", "435"
+	fake := &fakePGWIdentityS6a{calls: make(chan pgwIdentityCall, 4), code: 2001}
+	srv.s6a = fake
+	ue := pgwNotifyTestUE(srv, esm.RequestTypeInitial, false)
+	ue.Lock()
+	ue.PDNs["ims"].SelectedPGWHost = "10.90.250.92"
+	ue.Unlock()
+
+	srv.HandleMBRResult(ue.MMEUES1APID, "", &gtpv2.ModifyBearerResponse{Cause: gtpv2.CauseRequestAccepted}, nil)
+
+	id := awaitPGWIdentityCall(t, fake.calls).id
+	if id.Host != "" || id.Realm != "" || id.VisitedNetworkIdentifier != "mnc435.mcc311.3gppnetwork.org" ||
+		!id.Address.Equal(net.ParseIP("10.90.250.92")) {
+		t.Fatalf("PGW identity = %+v", id)
+	}
+}

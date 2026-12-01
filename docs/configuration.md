@@ -20,7 +20,7 @@ Key fields:
 | `sls.*` | Optional outbound E-SMLC SCTP association, positioning transaction limits, and LCS-AP PDU size limit |
 | `gateway_selection.sgw.sgw_address` | Static S-GW S11 GTP-C fallback address |
 | `gateway_selection.dns.*` | DNS-based S-GW/P-GW selection and in-memory cache settings |
-| `gateway_selection.pgw.prefer_s6a_static` | Use the HSS-provided PDN GW (`MIP6-Agent-Info`) before DNS/static selection for every PDN request (default `true`) |
+| `gateway_selection.pgw.prefer_s6a_static` | Use the HSS-provided PDN GW (`MIP6-Agent-Info`) before DNS/static selection for every PDN request (default `true`). For an initial request to a PGW the HSS marks DYNAMIC (`PDN-GW-Allocation-Type` 1), a Create Session Response with cause 72/73/100 (PGW failed or unreachable) makes the MME select a PGW without the HSS one and resend the request once; a STATIC or untyped HSS PGW is never replaced (TS 23.401 §4.3.8.1) |
 | `gateway_selection.pgw.handover_requires_subscribed_pgw` | For a handover from non-3GPP access the HSS PDN GW is always used (TS 23.401 §4.3.8.1). When the HSS has none: `false` (default) falls back to normal selection and still sends Handover Indication; `true` rejects with ESM #54 (attach: ATTACH REJECT #19, TS 24.301 §6.5.1.6) |
 | `*.qos.dscp` | Optional fixed outbound control-plane DSCP (0–63); `24` is CS3 |
 | `database.*` | SQLite-backed recovery store settings. `database.database` is the DB file path. |

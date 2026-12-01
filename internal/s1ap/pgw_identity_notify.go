@@ -118,7 +118,9 @@ func (s *Server) maybeNotifyPGWIdentity(ue *uecontext.Context, ebi uint8, log *z
 	if cfg, ok := ue.SubscriberAPNConfigs[pdn.APN]; ok {
 		id.ContextIdentifier = cfg.ContextIdentifier
 	}
-	if host := strings.TrimSuffix(pdn.SelectedPGWHost, "."); host != "" {
+	// A static pgw_address leaves its configured host, usually an IP
+	// literal, as the selection hostname: that is no FQDN.
+	if host := strings.TrimSuffix(pdn.SelectedPGWHost, "."); host != "" && net.ParseIP(host) == nil {
 		if realm := pgwRealmFromHost(host); realm != "" {
 			id.Host, id.Realm = host, realm
 		}
