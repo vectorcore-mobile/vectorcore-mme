@@ -294,7 +294,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 			ue.UEAMBRDown = profile.UEAMBRDown
 			ue.UEAMBRUp = profile.UEAMBRUp
 			ue.SubscriberAPNs = subscribedAPNs
-			ue.SubscriberAPNConfigs = cloneSubscriberAPNConfigs(profile)
+			ue.SubscriberAPNConfigs = uecontext.SubscriberAPNConfigsFromProfile(profile)
 			ue.AccessRestrictionData = profile.AccessRestrictionData
 			ue.NetworkAccessMode = profile.NetworkAccessMode
 			ue.SubscribedPeriodicRAUTAUTimer = profile.SubscribedPeriodicRAUTAUTimer
@@ -336,7 +336,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 	ue.UEAMBRDown = profile.UEAMBRDown
 	ue.UEAMBRUp = profile.UEAMBRUp
 	ue.SubscriberAPNs = subscribedAPNs
-	ue.SubscriberAPNConfigs = cloneSubscriberAPNConfigs(profile)
+	ue.SubscriberAPNConfigs = uecontext.SubscriberAPNConfigsFromProfile(profile)
 	ue.AccessRestrictionData = profile.AccessRestrictionData
 	ue.NetworkAccessMode = profile.NetworkAccessMode
 	ue.SubscribedPeriodicRAUTAUTimer = profile.SubscribedPeriodicRAUTAUTimer
@@ -1697,32 +1697,6 @@ func subscriberAPNNames(profile *gateway.SubscriberProfile) []string {
 	return names
 }
 
-func cloneSubscriberAPNConfigs(profile *gateway.SubscriberProfile) map[string]uecontext.SubscriberAPNConfig {
-	if profile == nil || len(profile.APNs) == 0 {
-		return nil
-	}
-	out := make(map[string]uecontext.SubscriberAPNConfig, len(profile.APNs))
-	for name, cfg := range profile.APNs {
-		out[name] = uecontext.SubscriberAPNConfig{
-			ContextIdentifier:       cfg.ContextIdentifier,
-			ServiceSelection:        cfg.ServiceSelection,
-			MIPHomeAgentAddress:     append(net.IP(nil), cfg.MIPHomeAgentAddress...),
-			MIPHomeAgentHost:        cfg.MIPHomeAgentHost,
-			APNOIReplacement:        cfg.APNOIReplacement,
-			PDNGWAllocationType:     cloneInt32Ptr(cfg.PDNGWAllocationType),
-			PDNType:                 cfg.PDNType,
-			PDNTypePolicy:           cfg.PDNTypePolicy,
-			QCI:                     cfg.QCI,
-			ARPPriority:             cfg.ARPPriority,
-			PreemptionCapability:    cfg.PreemptionCapability,
-			PreemptionVulnerability: cfg.PreemptionVulnerability,
-			APNAMBRDown:             cfg.APNAMBRDown,
-			APNAMBRUp:               cfg.APNAMBRUp,
-		}
-	}
-	return out
-}
-
 func validateDefaultSubscriberPolicy(profile *gateway.SubscriberProfile) []string {
 	if profile == nil {
 		return []string{"subscriber_profile", "default_apn"}
@@ -1833,14 +1807,6 @@ func subscriberUEAMBR(ue *uecontext.Context) (uint64, uint64, error) {
 		return 0, 0, fmt.Errorf("s1ap: missing UE AMBR in UE context (down=%d up=%d)", downlink, uplink)
 	}
 	return downlink, uplink, nil
-}
-
-func cloneInt32Ptr(v *int32) *int32 {
-	if v == nil {
-		return nil
-	}
-	c := *v
-	return &c
 }
 
 func (s *Server) allocateAttachGUTI(log *zap.Logger) (*emm.GUTI, error) {
