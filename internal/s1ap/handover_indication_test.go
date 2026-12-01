@@ -126,3 +126,54 @@ func TestStandalonePDNConnectivityHandoverIndicationInMBR(t *testing.T) {
 		})
 	}
 }
+
+// M4c: the standalone fallback MBR sent when the first MBR times out
+// replaces that MBR, so a handover PDN keeps HI (with CRSI) on the retry.
+func TestIMSModifyBearerTimeoutFallbackKeepsHandoverIndication(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		requestType uint8
+		wantHI      bool
+	}{
+		{"initial request", esm.RequestTypeInitial, false},
+		{"handover", esm.RequestTypeHandover, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := &capturingMBRS11{}
+			srv := newTestServer(mock)
+			ue := srv.ueManager.Allocate()
+			ue.Lock()
+			ue.IMSI = "311435300070599"
+			ue.PDNs = map[string]*uecontext.PDNContext{
+				"ims": {
+					APN:              "ims",
+					RequestType:      tc.requestType,
+					DefaultEBI:       6,
+					SGWAddress:       "10.90.250.59:2123",
+					SGWC_TEID:        0x06f718d5,
+					NASAccepted:      true,
+					ERABEstablished:  true,
+					ModifyBearerSent: true,
+					State:            "modify-bearer-pending",
+					ENBU_TEID:        0x312e2aef,
+					ENBU_IP:          net.ParseIP("192.168.105.247").To4(),
+				},
+			}
+			mmeID := ue.MMEUES1APID
+			ue.Unlock()
+
+			srv.onIMSModifyBearerTimeout(mmeID, 6)
+
+			if len(mock.calls) != 1 {
+				t.Fatalf("fallback MBR calls got %d, want 1", len(mock.calls))
+			}
+			got := mock.calls[0]
+			if got.HandoverIndication != tc.wantHI {
+				t.Fatalf("fallback MBR HandoverIndication got %t, want %t", got.HandoverIndication, tc.wantHI)
+			}
+			if !got.IncludeIndicationCRSI {
+				t.Fatal("fallback MBR lost CRSI")
+			}
+		})
+	}
+}

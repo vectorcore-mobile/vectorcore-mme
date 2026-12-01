@@ -1267,6 +1267,9 @@ func (s *Server) onIMSModifyBearerTimeout(mmeUEID uint32, ebi uint8) {
 	enbTEID := target.ENBU_TEID
 	enbIP := append(net.IP(nil), target.ENBU_IP...)
 	fallbackSent := target.ModifyBearerFallbackSent
+	// The fallback replaces the timed-out MBR, so it carries the same flags:
+	// a handover PDN keeps HI (TS 23.401 §5.10.2 step 13).
+	handoverIndication := handoverIndicationForRequestType(target.RequestType)
 
 	if !fallbackSent && sgwcTEID != 0 && enbTEID != 0 && enbIP != nil {
 		target.ModifyBearerFallbackSent = true
@@ -1280,7 +1283,8 @@ func (s *Server) onIMSModifyBearerTimeout(mmeUEID uint32, ebi uint8) {
 			zap.Uint32("mme_ue_id", mmeUEID),
 			zap.String("imsi", imsi),
 			zap.String("apn", apn),
-			zap.Uint8("ebi", ebi))
+			zap.Uint8("ebi", ebi),
+			zap.Bool("handover_indication", handoverIndication))
 		if err := s.s11.SendMBR(mmeUEID, &gtpv2.ModifyBearerRequest{
 			SGWAddress:            sgwAddr,
 			SGWC_TEID:             sgwcTEID,
@@ -1289,6 +1293,7 @@ func (s *Server) onIMSModifyBearerTimeout(mmeUEID uint32, ebi uint8) {
 			ENBU_IP:               enbIP,
 			RATType:               gtpv2.RATTypeEUTRAN,
 			IncludeIndicationCRSI: true,
+			HandoverIndication:    handoverIndication,
 			OmitRATType:           true,
 		}); err != nil {
 			ue.Lock()
