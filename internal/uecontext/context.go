@@ -382,6 +382,12 @@ type Context struct {
 	PCO           []byte // UE-requested PCO from PDN Connectivity Request
 	PGWPCO        []byte // P-GW returned PCO from Create Session Response
 
+	// Attach PDN CONNECTIVITY REQUEST: request type (TS 24.301 §9.9.4.14),
+	// the APN if the UE included one, and the ESM information transfer flag.
+	PDNRequestType            uint8
+	PDNRequestAPN             string
+	PDNRequestESMInfoTransfer bool
+
 	// S11 GTPv2-C bearer state (populated after CSRsp)
 	LocalS11TEID              uint32
 	SGWAddress                string

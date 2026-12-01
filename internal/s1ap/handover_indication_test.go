@@ -6,6 +6,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/vectorcore/mme/internal/gateway"
 	"github.com/vectorcore/mme/internal/gtpv2"
 	"github.com/vectorcore/mme/internal/nas"
 	"github.com/vectorcore/mme/internal/nas/emm"
@@ -265,6 +266,151 @@ func TestESMInformationTransferKeepsRequestType(t *testing.T) {
 			ue.Unlock()
 			if pending == nil || pending.RequestType != tc.requestType {
 				t.Fatalf("PDN after ESM information transfer got %+v, want request type %d", pending, tc.requestType)
+			}
+		})
+	}
+}
+
+// M1 + M1a interim guard: an attach with request type "handover" gets HI
+// only when the attach PDN (always the subscription default APN today) is
+// the APN the UE meant (TS 23.401 §5.3.2.1 step 12).
+func TestAttachHandoverIndicationGuard(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		requestType     uint8
+		requestedAPN    string
+		esmInfoTransfer bool
+		wantHI          bool
+		wantGuard       string
+	}{
+		{"initial request", esm.RequestTypeInitial, "", false, false, ""},
+		{"handover without APN uses default APN", esm.RequestTypeHandover, "", false, true, ""},
+		{"handover to the default APN", esm.RequestTypeHandover, "INTERNET", false, true, ""},
+		{"handover to another APN", esm.RequestTypeHandover, "ims", false, false, "requested_apn_is_not_default_apn"},
+		{"handover with ESM information transfer", esm.RequestTypeHandover, "", true, false, "esm_information_transfer_not_supported_on_attach"},
+		{"handover of emergency bearer services", esm.RequestTypeHandoverEmergency, "", false, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hi, guard := attachHandoverIndication(tc.requestType, tc.requestedAPN, tc.esmInfoTransfer, "internet")
+			if hi != tc.wantHI || guard != tc.wantGuard {
+				t.Fatalf("got hi=%t guard=%q, want hi=%t guard=%q", hi, guard, tc.wantHI, tc.wantGuard)
+			}
+		})
+	}
+}
+
+func TestAttachCreateSessionHandoverIndication(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		requestType     uint8
+		requestedAPN    string
+		wantHI          bool
+		wantRequestType uint8 // kept for the attach PDN / Modify Bearer
+	}{
+		{"initial request", esm.RequestTypeInitial, "", false, esm.RequestTypeInitial},
+		{"handover to default APN", esm.RequestTypeHandover, "", true, esm.RequestTypeHandover},
+		{"handover to non-default APN is withheld", esm.RequestTypeHandover, "ims", false, esm.RequestTypeInitial},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := &capturingCSRS11{}
+			srv := newTestServer(mock)
+			const remoteAddr = "10.0.0.31:36412"
+			registerTestENBWithChan(srv, remoteAddr)
+			ue := allocateTestUE(srv, remoteAddr, 0, false)
+			ue.Lock()
+			ue.AttachStep = uecontext.AttachStepWaitingULA
+			ue.PDNRequestType = tc.requestType
+			ue.PDNRequestAPN = tc.requestedAPN
+			mmeUEID := ue.MMEUES1APID
+			ue.Unlock()
+
+			profile := &gateway.SubscriberProfile{
+				DefaultContextID: 1,
+				APNs: map[string]gateway.APNConfiguration{
+					"internet": {
+						ContextIdentifier: 1,
+						ServiceSelection:  "internet",
+						PDNType:           gtpv2.PDNTypeIPv4,
+						QCI:               9,
+						ARPPriority:       8,
+						APNAMBRDown:       512,
+						APNAMBRUp:         384,
+					},
+				},
+				UEAMBRDown: 256,
+				UEAMBRUp:   1024,
+			}
+			srv.HandleULAResultWithSubscriberProfile(mmeUEID, "15551234567", profile, nil)
+
+			if len(mock.csrCalls) != 1 {
+				t.Fatalf("CSR calls got %d, want 1", len(mock.csrCalls))
+			}
+			if got := mock.csrCalls[0].HandoverIndication; got != tc.wantHI {
+				t.Fatalf("CSR HandoverIndication got %t, want %t", got, tc.wantHI)
+			}
+			ue.Lock()
+			got := ue.PDNRequestType
+			ue.Unlock()
+			if got != tc.wantRequestType {
+				t.Fatalf("attach request type after CSR got %d, want %d", got, tc.wantRequestType)
+			}
+		})
+	}
+}
+
+func TestAttachCSRResultKeepsRequestTypeOnPDN(t *testing.T) {
+	srv := newTAUTestServer()
+	const remoteAddr = "192.0.2.21:36412"
+	setupSendCapture(srv, remoteAddr)
+	ue := setupAttachAcceptTestUE(t, srv, remoteAddr, noDCNRUENetworkCapability, 0)
+	ue.Lock()
+	ue.PDNRequestType = esm.RequestTypeHandover
+	ue.Unlock()
+
+	srv.HandleCSRResult(ue.MMEUES1APID, &gtpv2.CreateSessionResponse{
+		Cause:     gtpv2.CauseRequestAccepted,
+		SGWC_TEID: 0x100,
+		SGWC_IP:   net.ParseIP("10.0.0.2"),
+		SGWU_TEID: 0x200,
+		SGWU_IP:   net.ParseIP("10.0.0.3"),
+		UEIPv4:    net.ParseIP("10.150.3.39"),
+		EBI:       5,
+	}, nil)
+
+	ue.Lock()
+	pdn := ue.PDNs["internet"]
+	ue.Unlock()
+	if pdn == nil || pdn.RequestType != esm.RequestTypeHandover {
+		t.Fatalf("attach PDN got %+v, want request type handover", pdn)
+	}
+}
+
+// TS 23.401 §5.3.2.1 step 23: the attach Modify Bearer Request carries HI
+// when the attach PDN was a handover, together with CRSI.
+func TestAttachModifyBearerHandoverIndication(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		requestType uint8
+		wantHI      bool
+	}{
+		{"initial request", esm.RequestTypeInitial, false},
+		{"handover", esm.RequestTypeHandover, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := &initialAccessMBRS11{calls: make(chan gtpv2.ModifyBearerRequest, 2)}
+			srv := newTestServer(mock)
+			ue := initialAccessTestUE(srv, true, true)
+			ue.Lock()
+			ue.PDNs["internet"].RequestType = tc.requestType
+			ue.Unlock()
+
+			srv.tryStartInitialAccessModifyBearer(ue, "attach-complete")
+			req := requireInitialAccessMBR(t, mock.calls)
+			if req.HandoverIndication != tc.wantHI {
+				t.Fatalf("attach MBR HandoverIndication got %t, want %t", req.HandoverIndication, tc.wantHI)
+			}
+			if !req.IncludeIndicationCRSI {
+				t.Fatal("attach MBR lost CRSI")
 			}
 		})
 	}

@@ -540,7 +540,20 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 	if ue.TAI != nil {
 		ulitac = ue.TAI.TAC
 	}
+	attachHI, attachHIGuard := attachHandoverIndication(ue.PDNRequestType, ue.PDNRequestAPN, ue.PDNRequestESMInfoTransfer, apn)
+	if !attachHI && handoverIndicationForRequestType(ue.PDNRequestType) {
+		// Keep the PDN's request type consistent with the CSR so the attach
+		// Modify Bearer Request does not carry HI either.
+		ue.PDNRequestType = esm.RequestTypeInitial
+	}
+	requestedAPN := ue.PDNRequestAPN
 	ue.Unlock()
+	if attachHIGuard != "" {
+		log.Warn("s1ap: attach PDN request type is handover but the attach PDN is not the requested APN; sending Create Session Request without Handover Indication",
+			zap.String("reason", attachHIGuard),
+			zap.String("requested_apn", requestedAPN),
+			zap.String("default_apn", apn))
+	}
 
 	plmn := s.buildPLMN()
 	if roamingState.IsRoaming {
@@ -638,6 +651,12 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 		PreemptionVulnerability: cfg.PreemptionVulnerability,
 		UplinkAMBRKbps:          cfg.APNAMBRUp,
 		DownlinkAMBRKbps:        cfg.APNAMBRDown,
+		HandoverIndication:      attachHI,
+	}
+	if attachHI {
+		log.Info("s1ap: attach PDN request is a handover from non-3GPP access; Create Session Request carries Handover Indication",
+			zap.String("apn", apn),
+			zap.String("pgw", pgwIP.String()))
 	}
 	if err := s.s11.SendCSR(mmeID, csr); err != nil {
 		log.Error("s1ap: SendCSR failed", zap.Error(err))
@@ -798,6 +817,7 @@ func (s *Server) HandleCSRResult(mmeUEID uint32, resp *gtpv2.CreateSessionRespon
 	ue.PDNs[apn] = &uecontext.PDNContext{
 		APN:                        apn,
 		ProcedureTransactionID:     pti,
+		RequestType:                ue.PDNRequestType,
 		PDNType:                    gtpv2.PDNTypeIPv4,
 		DefaultEBI:                 ebi,
 		QCI:                        apnPolicy.QCI,
@@ -1886,4 +1906,26 @@ func intAlgNames(cap emm.UENetworkCapability) []string {
 
 func encAlgNames(cap emm.UENetworkCapability) []string {
 	return cap.SupportedCipheringAlgs()
+}
+
+// attachHandoverIndication decides whether the attach Create Session Request
+// carries Handover Indication. TS 23.401 §5.3.2.1 step 12: for request type
+// "handover" the MME uses the PDN GW of the APN the UE provided, or of the
+// default APN when the UE provided none. The attach PDN connection is always
+// built on the subscription default APN (the UE-provided APN and the ESM
+// information transfer flag are not yet honoured on attach, handoff M1a), so
+// HI is sent only when that is the APN the UE meant. Otherwise guard names
+// why HI was withheld; HI to the default APN's PGW would ask it to keep an
+// address of a different PDN connection.
+func attachHandoverIndication(requestType uint8, requestedAPN string, esmInfoTransfer bool, defaultAPN string) (hi bool, guard string) {
+	if !handoverIndicationForRequestType(requestType) {
+		return false, ""
+	}
+	switch {
+	case esmInfoTransfer:
+		return false, "esm_information_transfer_not_supported_on_attach"
+	case requestedAPN != "" && !strings.EqualFold(requestedAPN, defaultAPN):
+		return false, "requested_apn_is_not_default_apn"
+	}
+	return true, ""
 }
