@@ -164,21 +164,80 @@ func EncodeAPNRestriction(restriction uint8) IE {
 	return IE{Type: IETypeAPNRestriction, Instance: 0, Value: []byte{restriction}}
 }
 
-// DecodePAA extracts the IPv4 address from a PAA IE.
-func DecodePAA(ie *IE) (net.IP, error) {
-	if ie == nil || len(ie.Value) < 1 {
-		return nil, fmt.Errorf("gtpv2: nil or empty PAA IE")
-	}
-	pdnType := ie.Value[0] & 0x07
+// paaIPv6RequestPrefixLen is the IPv6 prefix length sent in a Create Session
+// Request PAA; the address itself is unspecified (dynamic allocation).
+const paaIPv6RequestPrefixLen = 64
+
+// EncodePAARequest encodes the PAA of a Create Session Request for pdnType
+// with unspecified addresses, asking the PGW to allocate them
+// (TS 29.274 §8.14, Table 7.2.1-1: the PAA PDN type matches the PDN Type IE).
+// Types other than IPv6 and IPv4v6 request an IPv4 address.
+func EncodePAARequest(pdnType uint8) IE {
 	switch pdnType {
-	case PDNTypeIPv4:
-		if len(ie.Value) < 5 {
-			return nil, fmt.Errorf("gtpv2: PAA IPv4 too short (%d bytes)", len(ie.Value))
-		}
-		return net.IP(ie.Value[1:5]).To4(), nil
+	case PDNTypeIPv6:
+		val := make([]byte, 1+1+net.IPv6len)
+		val[0], val[1] = PDNTypeIPv6, paaIPv6RequestPrefixLen
+		return IE{Type: IETypePAA, Instance: 0, Value: val}
+	case PDNTypeIPv4v6:
+		val := make([]byte, 1+1+net.IPv6len+net.IPv4len)
+		val[0], val[1] = PDNTypeIPv4v6, paaIPv6RequestPrefixLen
+		return IE{Type: IETypePAA, Instance: 0, Value: val}
 	default:
-		return nil, fmt.Errorf("gtpv2: unsupported PDN type %d in PAA", pdnType)
+		return EncodePAA(nil)
 	}
+}
+
+// PAA is a decoded PDN Address Allocation (TS 29.274 §8.14). IPv6 holds the
+// IPv6 prefix and interface identifier as sent by the PGW.
+type PAA struct {
+	PDNType       uint8
+	IPv4          net.IP
+	IPv6PrefixLen uint8
+	IPv6          net.IP
+}
+
+// DecodePAAAddresses decodes an IPv4, IPv6 or IPv4v6 PAA.
+func DecodePAAAddresses(ie *IE) (PAA, error) {
+	if ie == nil || len(ie.Value) < 1 {
+		return PAA{}, fmt.Errorf("gtpv2: nil or empty PAA IE")
+	}
+	v := ie.Value
+	p := PAA{PDNType: v[0] & 0x07}
+	switch p.PDNType {
+	case PDNTypeIPv4:
+		if len(v) < 1+net.IPv4len {
+			return PAA{}, fmt.Errorf("gtpv2: PAA IPv4 too short (%d bytes)", len(v))
+		}
+		p.IPv4 = append(net.IP(nil), v[1:5]...)
+	case PDNTypeIPv6:
+		if len(v) < 2+net.IPv6len {
+			return PAA{}, fmt.Errorf("gtpv2: PAA IPv6 too short (%d bytes)", len(v))
+		}
+		p.IPv6PrefixLen = v[1]
+		p.IPv6 = append(net.IP(nil), v[2:18]...)
+	case PDNTypeIPv4v6:
+		if len(v) < 2+net.IPv6len+net.IPv4len {
+			return PAA{}, fmt.Errorf("gtpv2: PAA IPv4v6 too short (%d bytes)", len(v))
+		}
+		p.IPv6PrefixLen = v[1]
+		p.IPv6 = append(net.IP(nil), v[2:18]...)
+		p.IPv4 = append(net.IP(nil), v[18:22]...)
+	default:
+		return PAA{}, fmt.Errorf("gtpv2: unsupported PDN type %d in PAA", p.PDNType)
+	}
+	return p, nil
+}
+
+// DecodePAA extracts the IPv4 address from an IPv4 or IPv4v6 PAA IE.
+func DecodePAA(ie *IE) (net.IP, error) {
+	p, err := DecodePAAAddresses(ie)
+	if err != nil {
+		return nil, err
+	}
+	if p.IPv4 == nil {
+		return nil, fmt.Errorf("gtpv2: PAA of PDN type %d has no IPv4 address", p.PDNType)
+	}
+	return p.IPv4.To4(), nil
 }
 
 // EncodeAMBR encodes the Aggregate Maximum Bit Rate IE (TS 29.274 §8.7).

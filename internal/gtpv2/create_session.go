@@ -75,7 +75,7 @@ func (r *CreateSessionRequest) Encode(seqNum uint32) []byte {
 		EncodeULI(r.ULIPLMN, r.ULITAC, r.ULIECI),   // User Location Information (TAI + ECGI)
 		EncodeAPN(r.APN),
 		EncodePDNType(r.PDNType),
-		EncodePAA(net.IP{0, 0, 0, 0}), // request any IPv4 address
+		EncodePAARequest(r.PDNType),
 		EncodeAPNRestriction(APNRestrictionNoRestriction),
 		EncodeAMBR(r.UplinkAMBRKbps, r.DownlinkAMBRKbps),
 		EncodeSelectionMode(SelectionModeMS),
@@ -102,6 +102,12 @@ func (r *CreateSessionRequest) indicationFlags() IndicationFlags {
 	if r.HandoverIndication {
 		f |= IndicationHI
 	}
+	if r.PDNType == PDNTypeIPv4v6 {
+		// TS 29.274 Table 7.2.1-1: DAF is set on S11 when the PDN type,
+		// from the UE request and the subscription, is IPv4v6 (no Gn/Gp
+		// SGSN without dual addressing is reachable from this MME).
+		f |= IndicationDAF
+	}
 	return f
 }
 
@@ -117,7 +123,9 @@ type CreateSessionResponse struct {
 	PGWU_TEID      uint32
 	PGWU_IP        net.IP
 	UEIPv4         net.IP
-	PDNType        uint8 // network-selected type from PAA
+	UEIPv6         net.IP // IPv6 prefix and interface identifier from the PAA
+	UEIPv6Prefix   uint8  // IPv6 prefix length from the PAA
+	PDNType        uint8  // network-selected type from PAA
 	EBI            uint8
 	PCO            []byte
 	APNRestriction uint8
@@ -162,13 +170,17 @@ func DecodeCreateSessionResponse(m *Message) (*CreateSessionResponse, error) {
 		}
 	}
 
-	// PAA → UE IPv4
+	// PAA → UE IPv4 and/or IPv6
 	paaIE := FindIE(m.IEs, IETypePAA, 0)
 	if paaIE != nil {
 		if len(paaIE.Value) > 0 {
 			resp.PDNType = paaIE.Value[0] & 0x07
 		}
-		resp.UEIPv4, _ = DecodePAA(paaIE)
+		if paa, err := DecodePAAAddresses(paaIE); err == nil {
+			resp.UEIPv4 = paa.IPv4.To4()
+			resp.UEIPv6 = paa.IPv6
+			resp.UEIPv6Prefix = paa.IPv6PrefixLen
+		}
 	}
 
 	if apnRestrictionIE := FindIE(m.IEs, IETypeAPNRestriction, 0); apnRestrictionIE != nil && len(apnRestrictionIE.Value) >= 1 {

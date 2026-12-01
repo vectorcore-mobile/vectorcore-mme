@@ -316,6 +316,7 @@ func (s *Server) handleInitialUEMessage(remoteAddr string, p *pdu.PDU, ieList []
 	ue.PDNRequestType = 0
 	ue.PDNRequestAPN = ""
 	ue.PDNRequestESMInfoTransfer = false
+	ue.PDNRequestPDNType = 0
 	ue.Unlock()
 
 	// Decode ESM container to get PTI
@@ -333,6 +334,7 @@ func (s *Server) handleInitialUEMessage(remoteAddr string, p *pdu.PDU, ieList []
 			ue.PDNRequestType = pdnReq.RequestType
 			ue.PDNRequestAPN = pdnReq.APN
 			ue.PDNRequestESMInfoTransfer = pdnReq.ESMInformationRequired
+			ue.PDNRequestPDNType = pdnReq.PDNType
 		}
 		ue.ESMContainer = append([]byte(nil), ar.ESMContainer...)
 		ue.PDNRequest = append([]byte(nil), ar.ESMContainer...)

@@ -387,6 +387,7 @@ type Context struct {
 	PDNRequestType            uint8
 	PDNRequestAPN             string
 	PDNRequestESMInfoTransfer bool
+	PDNRequestPDNType         uint8 // UE-requested PDN type (TS 24.301 §9.9.4.10), 0 if none
 	// PGW selected for the attach PDN connection, carried to its PDN context
 	// for the Notify-Request decision (TS 23.401 §5.3.2.1 step 25).
 	AttachSelectedPGW     net.IP
@@ -408,6 +409,7 @@ type Context struct {
 	ENBU_IP                   net.IP
 	DefaultEBI                uint8
 	UEIPv4                    net.IP
+	UEIPv6                    net.IP // attach PDN IPv6 prefix and interface identifier (PAA)
 	PDNs                      map[string]*PDNContext
 	PendingPDN                *PDNContext
 	DedicatedBearers          map[uint8]*DedicatedBearerContext
@@ -573,6 +575,7 @@ type PDNContext struct {
 	ENBU_TEID    uint32
 	ENBU_IP      net.IP
 	UEIPv4       net.IP
+	UEIPv6       net.IP // IPv6 prefix and interface identifier from the PAA
 	UEPCO        []byte
 	PGWPCO       []byte
 	// InitialERABAggregationPending holds the already protected IMS default

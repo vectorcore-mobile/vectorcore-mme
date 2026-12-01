@@ -564,6 +564,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 	}
 	requestedAPN := ue.PDNRequestAPN
 	pdnPTI := ue.PDNRequestPTI
+	requestedPDNType := ue.PDNRequestPDNType
 	ue.Unlock()
 	if attachHIGuard != "" {
 		log.Warn("s1ap: attach PDN request type is handover but the attach PDN is not the requested APN; sending Create Session Request without Handover Indication",
@@ -658,7 +659,9 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 	// different layout, so use the serving PLMN built from MME config here.
 	uliPLMN := plmn
 	cfg := uecontext.SubscriberAPNConfig{
-		PDNType:                 apnConfig.PDNType,
+		// TS 23.401 §5.3.1.1: the UE-requested PDN type within the
+		// subscription.
+		PDNType:                 selectedPDNTypeForRequest(apnConfig.PDNTypePolicy, apnConfig.PDNType, requestedPDNType),
 		PDNTypePolicy:           apnConfig.PDNTypePolicy,
 		QCI:                     apnConfig.QCI,
 		ARPPriority:             apnConfig.ARPPriority,
@@ -808,6 +811,7 @@ func (s *Server) HandleCSRResult(mmeUEID uint32, resp *gtpv2.CreateSessionRespon
 	ue.SGWU_TEID = resp.SGWU_TEID
 	ue.SGWU_IP = resp.SGWU_IP
 	ue.UEIPv4 = resp.UEIPv4
+	ue.UEIPv6 = append(net.IP(nil), resp.UEIPv6...)
 	ue.DefaultEBI = resp.EBI
 	ue.PGWPCO = append(ue.PGWPCO[:0], resp.PCO...)
 	if s.gutiAlloc != nil && ue.GUTI == nil {
@@ -840,6 +844,8 @@ func (s *Server) HandleCSRResult(mmeUEID uint32, resp *gtpv2.CreateSessionRespon
 	ue.AttachStep = uecontext.AttachStepWaitingICSResp
 	mmeID := ue.MMEUES1APID
 	ueIPv4 := ue.UEIPv4
+	ueIPv6 := append(net.IP(nil), ue.UEIPv6...)
+	requestedPDNType := ue.PDNRequestPDNType
 	apn := ue.APN
 	ebi := ue.DefaultEBI
 	sgwuTEID := ue.SGWU_TEID
@@ -863,7 +869,11 @@ func (s *Server) HandleCSRResult(mmeUEID uint32, resp *gtpv2.CreateSessionRespon
 		APN:                        apn,
 		ProcedureTransactionID:     pti,
 		RequestType:                ue.PDNRequestType,
-		PDNType:                    gtpv2.PDNTypeIPv4,
+		PDNType:                    selectedPDNTypeForRequest(apnPolicy.PDNTypePolicy, apnPolicy.PDNType, requestedPDNType),
+		RequestedPDNType:           requestedPDNType,
+		SubscribedPDNType:          apnPolicy.PDNType,
+		SubscribedPDNTypePolicy:    apnPolicy.PDNTypePolicy,
+		NetworkPDNType:             resp.PDNType,
 		DefaultEBI:                 ebi,
 		QCI:                        apnPolicy.QCI,
 		ARPPriority:                apnPolicy.ARPPriority,
@@ -878,6 +888,7 @@ func (s *Server) HandleCSRResult(mmeUEID uint32, resp *gtpv2.CreateSessionRespon
 		SGWU_TEID:                  ue.SGWU_TEID,
 		SGWU_IP:                    append(net.IP(nil), ue.SGWU_IP...),
 		UEIPv4:                     append(net.IP(nil), ue.UEIPv4...),
+		UEIPv6:                     append(net.IP(nil), ueIPv6...),
 		UEPCO:                      append([]byte(nil), ue.PCO...),
 		PGWPCO:                     append([]byte(nil), ue.PGWPCO...),
 		SelectedPGW:                append(net.IP(nil), ue.AttachSelectedPGW...),
@@ -900,7 +911,8 @@ func (s *Server) HandleCSRResult(mmeUEID uint32, resp *gtpv2.CreateSessionRespon
 
 	// Build ESM Activate Default EPS Bearer Context Request
 	esmAPN := s.apnForNAS(apn)
-	esmAccept := esm.EncodePDNConnectivityAcceptWithQoS(pti, esmAPN, ebi, ueIPv4, apnPolicy.QCI, apnPolicy.APNAMBRUp, apnPolicy.APNAMBRDown, pgwPCO)
+	downgradeCause := negotiatedPDNTypeCause(requestedPDNType, apnPolicy.PDNTypePolicy, resp.PDNType, ueIPv4)
+	esmAccept := esm.EncodeActivateDefaultEPSBearerContextRequest(pti, esmAPN, ebi, nasPDNAddress(resp.PDNType, ueIPv4, ueIPv6), apnPolicy.QCI, apnPolicy.APNAMBRUp, apnPolicy.APNAMBRDown, downgradeCause, pgwPCO, esm.ActivateDefaultBearerOptionalIEs{})
 
 	var taiList []emm.TAI
 	if tai != nil {
@@ -955,6 +967,7 @@ func (s *Server) HandleCSRResult(mmeUEID uint32, resp *gtpv2.CreateSessionRespon
 		zap.Uint8("attach_result", attachResult),
 		zap.String("apn", apn),
 		zap.String("paa_ipv4", ueIPv4.String()),
+		zap.String("paa_ipv6", ueIPv6.String()),
 		zap.Bool("ims_voice_over_ps_configured", s.nasCfg.EPSNetworkFeatureSupport.IMSVoiceOverPS),
 		zap.Bool("ims_voice_over_ps_advertised", featureSupport != nil && featureSupport.IMSVoiceOverPSSessionInS1Mode),
 		zap.String("eps_network_feature_support_hex", hex.EncodeToString(encodeFeatureSupportForLog(featureSupport))),

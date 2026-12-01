@@ -66,6 +66,11 @@ func selectedPDNTypeForRequest(policy, configuredType, requested uint8) uint8 {
 	case 1:
 		return esm.PDNTypeIPv6
 	case 2:
+		// TS 23.401 §5.3.1.1: a single-family request is honoured when
+		// IPv4v6 is subscribed.
+		if requested == esm.PDNTypeIPv4 || requested == esm.PDNTypeIPv6 {
+			return requested
+		}
 		return esm.PDNTypeIPv4v6
 	case 3: // IPv4-or-IPv6: the UE's single-family request selects the family.
 		if requested == esm.PDNTypeIPv4 || requested == esm.PDNTypeIPv6 {
@@ -75,6 +80,27 @@ func selectedPDNTypeForRequest(policy, configuredType, requested uint8) uint8 {
 	default:
 		return configuredType
 	}
+}
+
+// nasPDNAddress builds the NAS PDN Address from the Create Session Response
+// PAA. The network-selected PDN type is used when the addresses it needs are
+// present; otherwise the type follows the addresses that are.
+func nasPDNAddress(networkType uint8, v4, v6 net.IP) esm.PDNAddress {
+	hasV4 := v4.To4() != nil
+	hasV6 := v6.To16() != nil && v6.To4() == nil
+	t := networkType
+	switch {
+	case t == esm.PDNTypeIPv4v6 && hasV4 && hasV6,
+		t == esm.PDNTypeIPv6 && hasV6,
+		t == esm.PDNTypeIPv4 && hasV4:
+	case hasV4 && hasV6:
+		t = esm.PDNTypeIPv4v6
+	case hasV6:
+		t = esm.PDNTypeIPv6
+	default:
+		t = esm.PDNTypeIPv4
+	}
+	return esm.PDNAddress{PDNType: t, IPv4: v4, IPv6: v6}
 }
 
 func negotiatedPDNTypeCause(requested, subscribedPolicy, networkSelected uint8, paa net.IP) uint8 {
@@ -851,6 +877,7 @@ func (s *Server) handlePendingPDNCSRResult(ue *uecontext.Context, resp *gtpv2.Cr
 	pdn.SGWU_TEID = resp.SGWU_TEID
 	pdn.SGWU_IP = append(net.IP(nil), resp.SGWU_IP...)
 	pdn.UEIPv4 = append(net.IP(nil), resp.UEIPv4...)
+	pdn.UEIPv6 = append(net.IP(nil), resp.UEIPv6...)
 	pdn.NetworkPDNType = resp.PDNType
 	pdn.PGWPCO = append([]byte(nil), resp.PCO...)
 	pdn.State = "activating"
@@ -871,7 +898,7 @@ func (s *Server) handlePendingPDNCSRResult(ue *uecontext.Context, resp *gtpv2.Cr
 	}
 	downgradeCause := negotiatedPDNTypeCause(pdn.RequestedPDNType, pdn.SubscribedPDNTypePolicy, pdn.NetworkPDNType, pdn.UEIPv4)
 	optionalIEs := imsDefaultBearerOptionalIEs(pdn.APN, pdn.QCI, pdn.APNAMBRUp, pdn.APNAMBRDown)
-	activate := esm.EncodePDNConnectivityAcceptWithQoSAndCauseAndOptionalIEs(pti, esmAPN, pdn.DefaultEBI, pdn.UEIPv4, pdn.QCI, pdn.APNAMBRUp, pdn.APNAMBRDown, downgradeCause, pdn.PGWPCO, optionalIEs)
+	activate := esm.EncodeActivateDefaultEPSBearerContextRequest(pti, esmAPN, pdn.DefaultEBI, nasPDNAddress(pdn.NetworkPDNType, pdn.UEIPv4, pdn.UEIPv6), pdn.QCI, pdn.APNAMBRUp, pdn.APNAMBRDown, downgradeCause, pdn.PGWPCO, optionalIEs)
 	protected, _, err := s.protectNAS(ue, activate)
 	if err != nil {
 		log.Warn("s1ap: failed to protect IMS Activate Default EPS Bearer Context Request",
@@ -894,6 +921,7 @@ func (s *Server) handlePendingPDNCSRResult(ue *uecontext.Context, resp *gtpv2.Cr
 		zap.Uint32("apn_ambr_ul", pdn.APNAMBRUp),
 		zap.String("plain_nas_hex", hex.EncodeToString(activate)),
 		zap.String("paa_ipv4", pdn.UEIPv4.String()),
+		zap.String("paa_ipv6", pdn.UEIPv6.String()),
 		zap.Uint32("sgwc_teid", pdn.SGWC_TEID),
 		zap.Uint32("sgwu_teid", pdn.SGWU_TEID),
 		zap.String("pgw_pco_hex", hex.EncodeToString(pdn.PGWPCO)))
