@@ -15,7 +15,8 @@ import (
 
 func TestBuildNORCarriesAlertReason(t *testing.T) {
 	h := &Handlers{diameterCfg: config.DiameterConfig{OriginHost: "mme.test", OriginRealm: "test"}}
-	m := h.buildNOR("mme.test;1", "001010123456789", "hss.test", "test", AlertReasonUEMemoryAvailable)
+	m := h.buildNOR("mme.test;1", "001010123456789", "hss.test", "test")
+	addAlertReasonAVP(m, AlertReasonUEMemoryAvailable)
 	if m.Header.CommandCode != diam.Notify || m.Header.ApplicationID != appIDS6a || m.Header.CommandFlags&diam.RequestFlag == 0 {
 		t.Fatalf("NOR header = %+v", m.Header)
 	}

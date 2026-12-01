@@ -387,6 +387,15 @@ type Context struct {
 	PDNRequestType            uint8
 	PDNRequestAPN             string
 	PDNRequestESMInfoTransfer bool
+	// PGW selected for the attach PDN connection, carried to its PDN context
+	// for the Notify-Request decision (TS 23.401 §5.3.2.1 step 25).
+	AttachSelectedPGW     net.IP
+	AttachSelectedPGWHost string
+	AttachPGWFromHSS      bool
+
+	// SubscriberToBeRestoredInHSS: an HSS answered a Notify-Request with
+	// DIAMETER_ERROR_UNKNOWN_SERVING_NODE (TS 29.272 §5.2.5.1.2).
+	SubscriberToBeRestoredInHSS bool
 
 	// S11 GTPv2-C bearer state (populated after CSRsp)
 	LocalS11TEID              uint32
@@ -531,6 +540,9 @@ type PDNContext struct {
 	APN                     string
 	SelectedPGW             net.IP
 	PGWSelectionSource      string
+	SelectedPGWHost         string // PGW FQDN when selection gave one (DNS target, MIP-Home-Agent-Host)
+	PGWFromHSS              bool   // PGW was the HSS-provided one (MIP6-Agent-Info)
+	PGWIdentityNotified     bool   // Notify-Request with the PGW identity already decided for this PDN
 	LogicalPGWInterface     LogicalPGWInterface
 	PGWHPLMN                plmn.PLMN
 	APNOIReplacement        string

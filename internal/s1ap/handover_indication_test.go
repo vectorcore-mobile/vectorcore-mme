@@ -627,6 +627,12 @@ func TestStandalonePDNConnectivityHandoverPGWSelection(t *testing.T) {
 			if csr.PGWIP.String() != tc.wantPGW || !csr.HandoverIndication {
 				t.Fatalf("CSR PGW %s HI %t, want PGW %s with HI", csr.PGWIP, csr.HandoverIndication, tc.wantPGW)
 			}
+			ue.Lock()
+			fromHSS := ue.PendingPDN != nil && ue.PendingPDN.PGWFromHSS
+			ue.Unlock()
+			if want := tc.hssPGW != nil; fromHSS != want {
+				t.Fatalf("PendingPDN PGWFromHSS = %t, want %t", fromHSS, want)
+			}
 		})
 	}
 }

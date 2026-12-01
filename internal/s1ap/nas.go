@@ -585,6 +585,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 	localIP := net.IP(s.s11LocalIP)
 	sgwAddr := ""
 	pgwIP := net.IP(s.pgwIP)
+	pgwHost, pgwFromHSS := "", false
 	if s.gatewaySel != nil {
 		selCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -627,6 +628,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 		}
 		sgwAddr = sgwSel.UDPAddr()
 		pgwIP = pgwSel.Address
+		pgwHost, pgwFromHSS = pgwSel.Hostname, pgwSel.Source == gateway.SourceS6A
 		ue.Lock()
 		ue.SGWAddress = sgwAddr
 		if ue.PendingPDN != nil {
@@ -642,6 +644,11 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 		}
 		ue.Unlock()
 	}
+	ue.Lock()
+	ue.AttachSelectedPGW = append(net.IP(nil), pgwIP...)
+	ue.AttachSelectedPGWHost = pgwHost
+	ue.AttachPGWFromHSS = pgwFromHSS
+	ue.Unlock()
 	// GTPv2-C ULI TAI/ECGI PLMN uses the TS 29.274 digit layout
 	// MCC2|MCC1, MNC3|MCC3, MNC2|MNC1. S1AP stores PLMN bytes in a
 	// different layout, so use the serving PLMN built from MME config here.
@@ -863,6 +870,9 @@ func (s *Server) HandleCSRResult(mmeUEID uint32, resp *gtpv2.CreateSessionRespon
 		UEIPv4:                     append(net.IP(nil), ue.UEIPv4...),
 		UEPCO:                      append([]byte(nil), ue.PCO...),
 		PGWPCO:                     append([]byte(nil), ue.PGWPCO...),
+		SelectedPGW:                append(net.IP(nil), ue.AttachSelectedPGW...),
+		SelectedPGWHost:            ue.AttachSelectedPGWHost,
+		PGWFromHSS:                 ue.AttachPGWFromHSS,
 		State:                      "activating",
 		SessionCreatedAt:           time.Now(),
 		LastSuccessfulS11Procedure: "create-session-response",
@@ -1081,6 +1091,9 @@ func (s *Server) HandleMBRResult(mmeUEID uint32, correlationID string, resp *gtp
 				zap.Uint8("ebi", ebi))
 			s.completeDDNPagingIfPending(ue, "modify_bearer_accepted", []uint8{ebi})
 			s.maybeAdvanceDefaultBearer(ue, ebi, "modify-bearer-accepted", s.log)
+			// TS 23.401 §5.3.2.1 step 25 / §5.10.2 step 15: after the Modify
+			// Bearer Response, tell the HSS which PGW serves this APN.
+			s.maybeNotifyPGWIdentity(ue, ebi, s.log.With(zap.Uint32("mme_ue_id", mmeUEID)))
 			return
 		}
 		ue.Unlock()

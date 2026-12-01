@@ -401,6 +401,7 @@ func (s *Server) handlePDNConnectivityRequest(ue *uecontext.Context, req *esm.PD
 	sgwAddr := ""
 	pgwIP := net.IP(s.pgwIP)
 	pgwSource := "static"
+	pgwHost := ""
 	if s.gatewaySel != nil {
 		selCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -442,6 +443,7 @@ func (s *Server) handlePDNConnectivityRequest(ue *uecontext.Context, req *esm.PD
 		sgwAddr = sgwSel.UDPAddr()
 		pgwIP = pgwSel.Address
 		pgwSource = pgwSel.Source
+		pgwHost = pgwSel.Hostname
 		_ = iface
 	}
 
@@ -458,6 +460,8 @@ func (s *Server) handlePDNConnectivityRequest(ue *uecontext.Context, req *esm.PD
 		APN:                     requestedAPN,
 		SelectedPGW:             append(net.IP(nil), pgwIP...),
 		PGWSelectionSource:      pgwSource,
+		SelectedPGWHost:         pgwHost,
+		PGWFromHSS:              pgwSource == gateway.SourceS6A,
 		ProcedureTransactionID:  req.ProcedureTransactionID,
 		RequestType:             req.RequestType,
 		PDNType:                 selectedPDNTypeForRequest(apnCfg.PDNTypePolicy, apnCfg.PDNType, req.PDNType),
