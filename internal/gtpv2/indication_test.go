@@ -118,3 +118,48 @@ func TestCreateSessionRequestWithoutHandoverHasNoIndication(t *testing.T) {
 		t.Fatalf("CSR length with HI got %d, want %d", len(withHI), len(plain)+12)
 	}
 }
+
+func handoverMBR(hi, crsi bool) *ModifyBearerRequest {
+	return &ModifyBearerRequest{
+		SGWC_TEID:             0x11223344,
+		EBI:                   6,
+		ENBU_TEID:             0x12345678,
+		ENBU_IP:               net.ParseIP("192.168.105.247").To4(),
+		RATType:               RATTypeEUTRAN,
+		OmitRATType:           true,
+		IncludeIndicationCRSI: crsi,
+		HandoverIndication:    hi,
+	}
+}
+
+// TS 29.274 Table 7.2.7-1 and TS 23.401 §5.3.2.1 step 23 / §5.10.2 step 13:
+// the MBR after a non-3GPP → E-UTRAN handover carries HI; with CRSI also
+// set, both flags share one Indication IE.
+func TestModifyBearerRequestHandoverIndication(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		hi, crsi bool
+		want     []byte // nil: no Indication IE
+	}{
+		{"HI only", true, false, []byte{0x20, 0x00, 0, 0, 0, 0, 0, 0}},
+		{"HI with CRSI in one IE", true, true, []byte{0x20, 0x10, 0, 0, 0, 0, 0, 0}},
+		{"CRSI only unchanged", false, true, []byte{0x00, 0x10, 0, 0, 0, 0, 0, 0}},
+		{"no flags no IE", false, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inds := rawTopLevelIEs(t, handoverMBR(tc.hi, tc.crsi).Encode(9))[0x4D]
+			if tc.want == nil {
+				if len(inds) != 0 {
+					t.Fatalf("Indication IEs got %d, want none", len(inds))
+				}
+				return
+			}
+			if len(inds) != 1 {
+				t.Fatalf("Indication IEs got %d, want exactly 1", len(inds))
+			}
+			if !bytes.Equal(inds[0], tc.want) {
+				t.Fatalf("Indication got % x, want % x", inds[0], tc.want)
+			}
+		})
+	}
+}
