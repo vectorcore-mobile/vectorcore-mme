@@ -68,8 +68,8 @@ func TestHandleULADecodesPDNGWAllocationTypePresence(t *testing.T) {
 			if !ok {
 				t.Fatalf("ims APN missing: %+v", result.profile.APNs)
 			}
-			if !cfg.MIPHomeAgentAddress.Equal(net.ParseIP("10.90.250.92")) {
-				t.Fatalf("MIP-Home-Agent-Address got %v", cfg.MIPHomeAgentAddress)
+			if len(cfg.MIPHomeAgentAddresses) != 1 || !cfg.MIPHomeAgentAddresses[0].Equal(net.ParseIP("10.90.250.92")) {
+				t.Fatalf("MIP-Home-Agent-Address got %v", cfg.MIPHomeAgentAddresses)
 			}
 			got := cfg.PDNGWAllocationType
 			switch {

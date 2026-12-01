@@ -124,9 +124,9 @@ func TestSelectPGWPrefersS6AAddress(t *testing.T) {
 	cfg := testConfig("127.0.0.1:9", "epc.mnc435.mcc311.3gppnetwork.org")
 	sel := NewSelector(cfg, zap.NewNop())
 	got, err := sel.SelectPGW(context.Background(), "ims", &APNConfiguration{
-		ServiceSelection:    "ims",
-		MIPHomeAgentAddress: net.ParseIP("192.168.105.97"),
-		MIPHomeAgentHost:    "pgw-ignored.example",
+		ServiceSelection:      "ims",
+		MIPHomeAgentAddresses: []net.IP{net.ParseIP("192.168.105.97")},
+		MIPHomeAgentHost:      "pgw-ignored.example",
 	})
 	if err != nil {
 		t.Fatalf("SelectPGW failed: %v", err)

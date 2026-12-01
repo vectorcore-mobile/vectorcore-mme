@@ -3,6 +3,7 @@ package s6a
 import (
 	"encoding/hex"
 	"fmt"
+	"net"
 
 	"github.com/fiorix/go-diameter/v4/diam"
 	"github.com/fiorix/go-diameter/v4/diam/avp"
@@ -164,6 +165,38 @@ type apnProfileAVP struct {
 	APNConfiguration             []apnConfigAVP `avp:"APN-Configuration"`
 }
 
+// mipHomeAgentAddresses keeps every MIP-Home-Agent-Address (one IPv4 and/or
+// one IPv6 address, TS 29.272 §7.3.45), dropping values that are not an IP
+// address; the PGW selection picks the family.
+func mipHomeAgentAddresses(addrs []datatype.Address) []net.IP {
+	var out []net.IP
+	for _, a := range addrs {
+		if len(a) == net.IPv4len || len(a) == net.IPv6len {
+			out = append(out, append(net.IP(nil), a...))
+		}
+	}
+	return out
+}
+
+// mip6AgentInfoLogFields describes MIP6-Agent-Info for the APN profile logs.
+func mip6AgentInfoLogFields(addrs []net.IP, host, realm string) []zap.Field {
+	var fields []zap.Field
+	if host != "" {
+		fields = append(fields, zap.String("mip_home_agent_host", host))
+	}
+	if realm != "" {
+		fields = append(fields, zap.String("mip_home_agent_realm", realm))
+	}
+	if len(addrs) > 0 {
+		s := make([]string, len(addrs))
+		for i, ip := range addrs {
+			s[i] = ip.String()
+		}
+		fields = append(fields, zap.Strings("mip_home_agent_addr", s))
+	}
+	return fields
+}
+
 // All-APN-Configurations-Included-Indicator (TS 29.272 §7.3.33).
 const (
 	allAPNConfigurationsIncluded           int32 = 0
@@ -178,7 +211,9 @@ func (p apnProfileAVP) apnConfigurations() map[string]gateway.APNConfiguration {
 		cfg := gateway.APNConfiguration{
 			ContextIdentifier:       selected.ContextIdentifier,
 			ServiceSelection:        selected.ServiceSelection,
+			MIPHomeAgentAddresses:   mipHomeAgentAddresses(selected.MIP6AgentInfo.MIPHomeAgentAddress),
 			MIPHomeAgentHost:        string(selected.MIP6AgentInfo.MIPHomeAgentHost.DestinationHost),
+			MIPHomeAgentRealm:       string(selected.MIP6AgentInfo.MIPHomeAgentHost.DestinationRealm),
 			APNOIReplacement:        selected.APNOIReplacement,
 			PDNGWAllocationType:     copyInt32Ptr(selected.PDNGWAllocationType),
 			PDNType:                 pdnPolicyDefaultType(uint8(selected.PDNType)),
@@ -189,9 +224,6 @@ func (p apnProfileAVP) apnConfigurations() map[string]gateway.APNConfiguration {
 			PreemptionVulnerability: selected.EPSSubscribedQoSProfile.AllocationRetentionPriority.PreemptionVulnerability == 0,
 			APNAMBRDown:             selected.AMBR.MaxRequestedBandwidthDL,
 			APNAMBRUp:               selected.AMBR.MaxRequestedBandwidthUL,
-		}
-		if len(selected.MIP6AgentInfo.MIPHomeAgentAddress) > 0 {
-			cfg.MIPHomeAgentAddress = []byte(selected.MIP6AgentInfo.MIPHomeAgentAddress[0])
 		}
 		if cfg.ServiceSelection != "" {
 			out[cfg.ServiceSelection] = cfg
@@ -332,13 +364,10 @@ func (h *Handlers) handleULA(c diam.Conn, m *diam.Message) {
 			zap.Bool("preemption_vulnerability", cfg.PreemptionVulnerability),
 			zap.Uint32("apn_ambr_dl", cfg.APNAMBRDown),
 			zap.Uint32("apn_ambr_ul", cfg.APNAMBRUp),
-			zap.String("mip_home_agent_host", cfg.MIPHomeAgentHost),
 		}
+		fields = append(fields, mip6AgentInfoLogFields(cfg.MIPHomeAgentAddresses, cfg.MIPHomeAgentHost, cfg.MIPHomeAgentRealm)...)
 		if cfg.PDNGWAllocationType != nil {
 			fields = append(fields, zap.Int32("pdn_gw_allocation_type", *cfg.PDNGWAllocationType))
-		}
-		if len(cfg.MIPHomeAgentAddress) > 0 {
-			fields = append(fields, zap.String("mip_home_agent_addr", cfg.MIPHomeAgentAddress.String()))
 		}
 		h.log.Info("s6a: ULA APN profile", fields...)
 	}

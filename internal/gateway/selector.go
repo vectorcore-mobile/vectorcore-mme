@@ -44,10 +44,16 @@ const (
 )
 
 type APNConfiguration struct {
-	ContextIdentifier   uint32
-	ServiceSelection    string
-	MIPHomeAgentAddress net.IP
-	MIPHomeAgentHost    string
+	ContextIdentifier uint32
+	ServiceSelection  string
+	// MIPHomeAgentAddresses holds every MIP-Home-Agent-Address of
+	// MIP6-Agent-Info (TS 29.272 §7.3.45: up to one IPv4 and one IPv6
+	// address of the PDN GW).
+	MIPHomeAgentAddresses []net.IP
+	// MIPHomeAgentHost and MIPHomeAgentRealm are the Destination-Host and
+	// Destination-Realm of MIP-Home-Agent-Host (RFC 5447 §4.3).
+	MIPHomeAgentHost  string
+	MIPHomeAgentRealm string
 	// PDNGWAllocationType is PDN-GW-Allocation-Type (TS 29.272 §7.3.44:
 	// 0 STATIC, 1 DYNAMIC); nil when the AVP was absent. Per TS 29.272
 	// §5.2.1.1.2, MIP6-Agent-Info without it means a statically allocated
@@ -311,23 +317,44 @@ func (s *Selector) SelectPGWFor(ctx context.Context, req PGWRequest) (*Selection
 }
 
 // selectS6APGW returns the PDN GW from the HSS APN configuration
-// (MIP6-Agent-Info): the MIP-Home-Agent-Address if present, else the
+// (MIP6-Agent-Info): a MIP-Home-Agent-Address if present, else the
 // resolved MIP-Home-Agent-Host; nil when neither is usable.
+//
+// When the HSS sends both an IPv4 and an IPv6 address, the family is chosen
+// as for DNS results (gateway_selection.dns.resolver.prefer_ipv6), so that
+// the S5/S8 GTP-C transport is the same whichever way the PGW was found
+// (TS 23.401 §4.3.8.1: "taking into account the protocol type on S5/S8").
 func (s *Selector) selectS6APGW(ctx context.Context, apnCfg *APNConfiguration, iface string) *Selection {
 	if apnCfg == nil {
 		return nil
 	}
-	if ip := normalizeIP(apnCfg.MIPHomeAgentAddress); ip != nil {
+	if ip := chooseIP(apnCfg.MIPHomeAgentAddresses, s.cfg.GatewaySelection.DNS.Resolver.PreferIPv6); ip != nil {
 		return &Selection{NodeType: NodePGW, Address: ip, Port: defaultGTPCPort, Interface: iface, Source: SourceS6A, Field: "MIP-Home-Agent-Address"}
 	}
-	if strings.TrimSpace(apnCfg.MIPHomeAgentHost) != "" {
-		ip, err := s.resolveHostOnly(ctx, apnCfg.MIPHomeAgentHost)
+	if host := MIPHomeAgentHostFQDN(apnCfg.MIPHomeAgentHost, apnCfg.MIPHomeAgentRealm); host != "" {
+		ip, err := s.resolveHostOnly(ctx, host)
 		if err == nil {
-			return &Selection{NodeType: NodePGW, Address: ip, Port: defaultGTPCPort, Hostname: strings.TrimSuffix(apnCfg.MIPHomeAgentHost, "."), Interface: iface, Source: SourceS6A, Field: "MIP-Home-Agent-Host"}
+			return &Selection{NodeType: NodePGW, Address: ip, Port: defaultGTPCPort, Hostname: host, Interface: iface, Source: SourceS6A, Field: "MIP-Home-Agent-Host"}
 		}
-		s.log.Warn("gateway selection: S6a PGW host resolution failed", zap.String("host", apnCfg.MIPHomeAgentHost), zap.Error(err))
+		s.log.Warn("gateway selection: S6a PGW host resolution failed", zap.String("host", host),
+			zap.String("realm", apnCfg.MIPHomeAgentRealm), zap.Error(err))
 	}
 	return nil
+}
+
+// MIPHomeAgentHostFQDN returns the PDN GW FQDN of a MIP-Home-Agent-Host.
+// Destination-Host is normally already fully qualified; a bare host label
+// is qualified with Destination-Realm. It returns "" without a host.
+func MIPHomeAgentHostFQDN(host, realm string) string {
+	host = strings.TrimSuffix(strings.TrimSpace(host), ".")
+	realm = strings.TrimSuffix(strings.TrimSpace(realm), ".")
+	if host == "" {
+		return ""
+	}
+	if !strings.Contains(host, ".") && realm != "" {
+		return host + "." + realm
+	}
+	return host
 }
 
 // APNOperatorIdentifier supplies the HPLMN operator identifier unless the HSS

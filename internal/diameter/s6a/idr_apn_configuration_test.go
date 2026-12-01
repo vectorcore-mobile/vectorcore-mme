@@ -107,11 +107,14 @@ func TestHandleIDRReplacesAPNConfigurationsWhenAllIncluded(t *testing.T) {
 		t.Fatalf("stored APN configs got %d, want 2: %+v", len(ue.SubscriberAPNConfigs), ue.SubscriberAPNConfigs)
 	}
 	ims := ue.SubscriberAPNConfigs["ims"]
-	if !ims.MIPHomeAgentAddress.Equal(net.ParseIP("10.90.250.92")) {
-		t.Fatalf("ims MIP-Home-Agent-Address got %v, want 10.90.250.92", ims.MIPHomeAgentAddress)
+	if len(ims.MIPHomeAgentAddresses) != 1 || !ims.MIPHomeAgentAddresses[0].Equal(net.ParseIP("10.90.250.92")) {
+		t.Fatalf("ims MIP-Home-Agent-Address got %v, want 10.90.250.92", ims.MIPHomeAgentAddresses)
 	}
 	if ims.MIPHomeAgentHost != "topon.s5.pgw1.epc.mnc435.mcc311.3gppnetwork.org" {
 		t.Fatalf("ims MIP-Home-Agent-Host got %q", ims.MIPHomeAgentHost)
+	}
+	if ims.MIPHomeAgentRealm != "epc.mnc435.mcc311.3gppnetwork.org" {
+		t.Fatalf("ims MIP-Home-Agent-Host Destination-Realm got %q", ims.MIPHomeAgentRealm)
 	}
 	if ims.PDNGWAllocationType == nil || *ims.PDNGWAllocationType != 1 {
 		t.Fatalf("ims PDN-GW-Allocation-Type got %v, want DYNAMIC (1)", ims.PDNGWAllocationType)
@@ -157,7 +160,7 @@ func TestHandleIDRMergesModifiedAPNConfiguration(t *testing.T) {
 	if _, ok := ue.SubscriberAPNConfigs["ims"]; ok {
 		t.Fatal("old ims entry with the same Context-Identifier not replaced")
 	}
-	if got := ue.SubscriberAPNConfigs["IMS"].MIPHomeAgentAddress; !got.Equal(net.ParseIP("10.90.250.92")) {
+	if got := ue.SubscriberAPNConfigs["IMS"].MIPHomeAgentAddresses; len(got) != 1 || !got[0].Equal(net.ParseIP("10.90.250.92")) {
 		t.Fatalf("IMS MIP-Home-Agent-Address got %v, want 10.90.250.92", got)
 	}
 	if got := ue.SubscriberAPNConfigs["internet"].QCI; got != 9 {

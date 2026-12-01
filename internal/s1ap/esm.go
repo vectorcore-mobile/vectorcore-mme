@@ -411,12 +411,13 @@ func (s *Server) handlePDNConnectivityRequest(ue *uecontext.Context, req *esm.PD
 			return s.sendESMReject(ue, req.ProcedureTransactionID, esm.ESMCauseRequestRejectedUnspecified, log)
 		}
 		gtwCfg := gateway.APNConfiguration{
-			ContextIdentifier:   apnCfg.ContextIdentifier,
-			ServiceSelection:    requestedAPN,
-			MIPHomeAgentAddress: apnCfg.MIPHomeAgentAddress,
-			MIPHomeAgentHost:    apnCfg.MIPHomeAgentHost,
-			PDNGWAllocationType: apnCfg.PDNGWAllocationType,
-			APNOIReplacement:    effectiveAPNOIReplacement,
+			ContextIdentifier:     apnCfg.ContextIdentifier,
+			ServiceSelection:      requestedAPN,
+			MIPHomeAgentAddresses: apnCfg.MIPHomeAgentAddresses,
+			MIPHomeAgentHost:      apnCfg.MIPHomeAgentHost,
+			MIPHomeAgentRealm:     apnCfg.MIPHomeAgentRealm,
+			PDNGWAllocationType:   apnCfg.PDNGWAllocationType,
+			APNOIReplacement:      effectiveAPNOIReplacement,
 		}
 		iface := gateway.LogicalInterfaceS5
 		if roamingState.IsRoaming {

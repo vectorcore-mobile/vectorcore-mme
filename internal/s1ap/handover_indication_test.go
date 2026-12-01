@@ -588,7 +588,7 @@ func TestStandalonePDNConnectivityHandoverPGWSelection(t *testing.T) {
 			ue.SubscriberAPNs = []string{"ims"}
 			ue.SubscriberAPNConfigs = map[string]uecontext.SubscriberAPNConfig{
 				"ims": {ServiceSelection: "ims", PDNType: gtpv2.PDNTypeIPv4, QCI: 5, ARPPriority: 1,
-					APNAMBRUp: 100_000, APNAMBRDown: 100_000, MIPHomeAgentAddress: tc.hssPGW},
+					APNAMBRUp: 100_000, APNAMBRDown: 100_000, MIPHomeAgentAddresses: []net.IP{tc.hssPGW}},
 			}
 			ue.Unlock()
 

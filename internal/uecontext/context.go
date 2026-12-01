@@ -522,8 +522,9 @@ type Context struct {
 type SubscriberAPNConfig struct {
 	ContextIdentifier       uint32
 	ServiceSelection        string
-	MIPHomeAgentAddress     net.IP
+	MIPHomeAgentAddresses   []net.IP
 	MIPHomeAgentHost        string
+	MIPHomeAgentRealm       string
 	APNOIReplacement        string
 	PDNGWAllocationType     *int32
 	PDNType                 uint8

@@ -146,11 +146,8 @@ func (h *Handlers) handleIDR(c diam.Conn, m *diam.Message) {
 				zap.String("imsi", idr.UserName),
 				zap.String("apn", name),
 				zap.Uint32("context_id", cfg.ContextIdentifier),
-				zap.String("mip_home_agent_host", cfg.MIPHomeAgentHost),
 			}
-			if len(cfg.MIPHomeAgentAddress) > 0 {
-				fields = append(fields, zap.String("mip_home_agent_addr", cfg.MIPHomeAgentAddress.String()))
-			}
+			fields = append(fields, mip6AgentInfoLogFields(cfg.MIPHomeAgentAddresses, cfg.MIPHomeAgentHost, cfg.MIPHomeAgentRealm)...)
 			if cfg.PDNGWAllocationType != nil {
 				fields = append(fields, zap.Int32("pdn_gw_allocation_type", *cfg.PDNGWAllocationType))
 			}

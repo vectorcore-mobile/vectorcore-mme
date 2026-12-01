@@ -34,7 +34,7 @@ var wifiPGW = net.ParseIP("10.90.250.92")
 // no further selection happens, independent of prefer_s6a_static.
 func TestSelectPGWForHandoverUsesHSSPGWEvenWithoutPreferS6A(t *testing.T) {
 	sel := NewSelector(staticOnlyConfig(false, false), zap.NewNop())
-	apnCfg := &APNConfiguration{ServiceSelection: "ims", MIPHomeAgentAddress: wifiPGW}
+	apnCfg := &APNConfiguration{ServiceSelection: "ims", MIPHomeAgentAddresses: []net.IP{wifiPGW}}
 
 	got, err := sel.SelectPGWFor(context.Background(), PGWRequest{APN: "ims", Interface: LogicalInterfaceS5, APNConfig: apnCfg, Handover: true})
 	if err != nil {

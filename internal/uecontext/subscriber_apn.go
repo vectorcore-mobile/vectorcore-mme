@@ -19,8 +19,9 @@ func SubscriberAPNConfigsFromProfile(profile *gateway.SubscriberProfile) map[str
 		out[name] = SubscriberAPNConfig{
 			ContextIdentifier:       cfg.ContextIdentifier,
 			ServiceSelection:        cfg.ServiceSelection,
-			MIPHomeAgentAddress:     append(net.IP(nil), cfg.MIPHomeAgentAddress...),
+			MIPHomeAgentAddresses:   cloneIPs(cfg.MIPHomeAgentAddresses),
 			MIPHomeAgentHost:        cfg.MIPHomeAgentHost,
+			MIPHomeAgentRealm:       cfg.MIPHomeAgentRealm,
 			APNOIReplacement:        cfg.APNOIReplacement,
 			PDNGWAllocationType:     cloneInt32Ptr(cfg.PDNGWAllocationType),
 			PDNType:                 cfg.PDNType,
@@ -90,4 +91,15 @@ func cloneInt32Ptr(v *int32) *int32 {
 	}
 	c := *v
 	return &c
+}
+
+func cloneIPs(ips []net.IP) []net.IP {
+	if len(ips) == 0 {
+		return nil
+	}
+	out := make([]net.IP, len(ips))
+	for i, ip := range ips {
+		out[i] = append(net.IP(nil), ip...)
+	}
+	return out
 }
