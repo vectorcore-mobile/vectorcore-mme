@@ -333,6 +333,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 
 	ue.MSISDN = msisdn
 	ue.APN = apn
+	ue.DefaultAPN = apn
 	ue.UEAMBRDown = profile.UEAMBRDown
 	ue.UEAMBRUp = profile.UEAMBRUp
 	ue.SubscriberAPNs = subscribedAPNs
@@ -542,6 +543,93 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 		return
 	}
 
+	// TS 23.401 §5.3.2.1 step 6, TS 24.301 §6.6.1: the UE set the ESM
+	// information transfer flag to send its APN and/or PCO only once NAS
+	// security is in place; retrieve them before the PDN connection is set
+	// up. The attach resumes in handleAttachESMInformationResponse.
+	if ue.PDNRequestESMInfoTransfer {
+		ue.AttachStep = uecontext.AttachStepWaitingESMInfo
+		pti := ue.PDNRequestPTI
+		enbAddr := ue.ENBGlobalID
+		enbUEID := ue.ENBS1APID
+		ue.Unlock()
+		if err := s.sendProtectedNAS(ue, esm.EncodeESMInformationRequest(pti), "ESM Information Request"); err != nil {
+			log.Error("s1ap: attach: failed to send ESM Information Request", zap.Error(err))
+			s.sendDownlinkNASTransport(enbAddr, mmeID, enbUEID, emm.EncodeAttachReject(emm.CauseNetworkFailure))
+			s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
+			return
+		}
+		log.Info("s1ap: attach: ESM Information Request sent", zap.Uint8("pti", pti))
+		return
+	}
+	ue.Unlock()
+	s.sendAttachCreateSession(ue, log)
+}
+
+// attachPDNAPNLocked picks the APN of the attach PDN connection: the APN the
+// UE provided (PDN CONNECTIVITY REQUEST or ESM INFORMATION RESPONSE) when it
+// is subscribed, else the subscription default APN (TS 23.401 §5.3.2.1,
+// §4.3.8.1). notSubscribed is the UE's APN when it had to be replaced.
+func attachPDNAPNLocked(ue *uecontext.Context) (apn string, cfg uecontext.SubscriberAPNConfig, notSubscribed string) {
+	defaultAPN := ue.DefaultAPN
+	if defaultAPN == "" {
+		defaultAPN = ue.APN
+	}
+	if requested := strings.TrimSpace(ue.PDNRequestAPN); requested != "" {
+		if canonical, c, ok := canonicalizeRequestedAPN(requested, ue); ok {
+			if c.ServiceSelection == "" {
+				c.ServiceSelection = canonical
+			}
+			return canonical, c, ""
+		}
+		notSubscribed = requested
+	}
+	canonical, c, _ := canonicalizeRequestedAPN(defaultAPN, ue)
+	if c.ServiceSelection == "" {
+		c.ServiceSelection = canonical
+	}
+	return canonical, c, notSubscribed
+}
+
+// gatewayAPNConfig converts a stored APN configuration for PGW selection.
+func gatewayAPNConfig(c uecontext.SubscriberAPNConfig) *gateway.APNConfiguration {
+	return &gateway.APNConfiguration{
+		ContextIdentifier:       c.ContextIdentifier,
+		ServiceSelection:        c.ServiceSelection,
+		MIPHomeAgentAddresses:   c.MIPHomeAgentAddresses,
+		MIPHomeAgentHost:        c.MIPHomeAgentHost,
+		MIPHomeAgentRealm:       c.MIPHomeAgentRealm,
+		PDNGWAllocationType:     c.PDNGWAllocationType,
+		PDNType:                 c.PDNType,
+		PDNTypePolicy:           c.PDNTypePolicy,
+		QCI:                     c.QCI,
+		ARPPriority:             c.ARPPriority,
+		PreemptionCapability:    c.PreemptionCapability,
+		PreemptionVulnerability: c.PreemptionVulnerability,
+		APNAMBRDown:             c.APNAMBRDown,
+		APNAMBRUp:               c.APNAMBRUp,
+		APNOIReplacement:        c.APNOIReplacement,
+	}
+}
+
+// sendAttachCreateSession sets up the attach PDN connection once the
+// subscription is known and, when the UE asked for it, the ESM information
+// transfer is done: it picks the APN and sends the Create Session Request.
+func (s *Server) sendAttachCreateSession(ue *uecontext.Context, log *zap.Logger) {
+	ue.Lock()
+	apn, subscribedCfg, notSubscribedAPN := attachPDNAPNLocked(ue)
+	apnConfig := gatewayAPNConfig(subscribedCfg)
+	ue.APN = apn
+	imsi := ue.IMSI
+	msisdn := ue.MSISDN
+	mmeID := ue.MMEUES1APID
+	subscribedAPNs := append([]string(nil), ue.SubscriberAPNs...)
+	if notSubscribedAPN != "" {
+		log.Warn("s1ap: attach: UE-requested APN is not subscribed; using the default APN",
+			zap.String("requested_apn", notSubscribedAPN),
+			zap.String("default_apn", apn))
+	}
+
 	// S11 enabled: send Create Session Request, wait for CSRsp in HandleCSRResult.
 	localTEID := s11teid.AllocateTEID()
 	ue.LocalS11TEID = localTEID
@@ -556,7 +644,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 	if ue.TAI != nil {
 		ulitac = ue.TAI.TAC
 	}
-	attachHI, attachHIGuard := attachHandoverIndication(ue.PDNRequestType, ue.PDNRequestAPN, ue.PDNRequestESMInfoTransfer, apn)
+	attachHI, attachHIGuard := attachHandoverIndication(ue.PDNRequestType, ue.PDNRequestAPN, apn)
 	if !attachHI && handoverIndicationForRequestType(ue.PDNRequestType) {
 		// Keep the PDN's request type consistent with the CSR so the attach
 		// Modify Bearer Request does not carry HI either.
@@ -570,7 +658,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 		log.Warn("s1ap: attach PDN request type is handover but the attach PDN is not the requested APN; sending Create Session Request without Handover Indication",
 			zap.String("reason", attachHIGuard),
 			zap.String("requested_apn", requestedAPN),
-			zap.String("default_apn", apn))
+			zap.String("attach_apn", apn))
 	}
 
 	plmn := s.buildPLMN()
@@ -719,7 +807,7 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 	metrics.S11MessagesTotal.WithLabelValues("csr", "initiated").Inc()
 	log.Info("s1ap: CSR sent to S-GW",
 		zap.String("imsi", imsi),
-		zap.String("default_apn", apn),
+		zap.String("apn", apn),
 		zap.Strings("subscribed_apns", subscribedAPNs),
 		zap.Uint32("local_teid", localTEID),
 		zap.String("serving_network_hex", hex.EncodeToString(plmn[:])),
@@ -1941,21 +2029,16 @@ func encAlgNames(cap emm.UENetworkCapability) []string {
 // attachHandoverIndication decides whether the attach Create Session Request
 // carries Handover Indication. TS 23.401 §5.3.2.1 step 12: for request type
 // "handover" the MME uses the PDN GW of the APN the UE provided, or of the
-// default APN when the UE provided none. The attach PDN connection is always
-// built on the subscription default APN (the UE-provided APN and the ESM
-// information transfer flag are not yet honoured on attach, handoff M1a), so
-// HI is sent only when that is the APN the UE meant. Otherwise guard names
-// why HI was withheld; HI to the default APN's PGW would ask it to keep an
-// address of a different PDN connection.
-func attachHandoverIndication(requestType uint8, requestedAPN string, esmInfoTransfer bool, defaultAPN string) (hi bool, guard string) {
+// default APN when the UE provided none. The attach PDN uses the UE's APN
+// when subscribed (attachPDNAPNLocked); when the UE's APN had to be replaced
+// by the default APN, HI is withheld and guard says why: HI to that PGW
+// would ask it to keep an address of a different PDN connection.
+func attachHandoverIndication(requestType uint8, requestedAPN, attachAPN string) (hi bool, guard string) {
 	if !handoverIndicationForRequestType(requestType) {
 		return false, ""
 	}
-	switch {
-	case esmInfoTransfer:
-		return false, "esm_information_transfer_not_supported_on_attach"
-	case requestedAPN != "" && !strings.EqualFold(requestedAPN, defaultAPN):
-		return false, "requested_apn_is_not_default_apn"
+	if requestedAPN != "" && !strings.EqualFold(requestedAPN, attachAPN) {
+		return false, "requested_apn_not_subscribed"
 	}
 	return true, ""
 }

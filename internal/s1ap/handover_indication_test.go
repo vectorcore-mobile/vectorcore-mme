@@ -273,27 +273,26 @@ func TestESMInformationTransferKeepsRequestType(t *testing.T) {
 	}
 }
 
-// M1 + M1a interim guard: an attach with request type "handover" gets HI
-// only when the attach PDN (always the subscription default APN today) is
-// the APN the UE meant (TS 23.401 §5.3.2.1 step 12).
+// An attach with request type "handover" gets HI only when the attach PDN
+// is on the APN the UE meant (TS 23.401 §5.3.2.1 step 12): its own APN, or
+// the default APN when it gave none.
 func TestAttachHandoverIndicationGuard(t *testing.T) {
 	for _, tc := range []struct {
-		name            string
-		requestType     uint8
-		requestedAPN    string
-		esmInfoTransfer bool
-		wantHI          bool
-		wantGuard       string
+		name         string
+		requestType  uint8
+		requestedAPN string
+		attachAPN    string
+		wantHI       bool
+		wantGuard    string
 	}{
-		{"initial request", esm.RequestTypeInitial, "", false, false, ""},
-		{"handover without APN uses default APN", esm.RequestTypeHandover, "", false, true, ""},
-		{"handover to the default APN", esm.RequestTypeHandover, "INTERNET", false, true, ""},
-		{"handover to another APN", esm.RequestTypeHandover, "ims", false, false, "requested_apn_is_not_default_apn"},
-		{"handover with ESM information transfer", esm.RequestTypeHandover, "", true, false, "esm_information_transfer_not_supported_on_attach"},
-		{"handover of emergency bearer services", esm.RequestTypeHandoverEmergency, "", false, false, ""},
+		{"initial request", esm.RequestTypeInitial, "", "internet", false, ""},
+		{"handover without APN uses default APN", esm.RequestTypeHandover, "", "internet", true, ""},
+		{"handover to the requested APN", esm.RequestTypeHandover, "IMS", "ims", true, ""},
+		{"requested APN replaced by the default APN", esm.RequestTypeHandover, "ims", "internet", false, "requested_apn_not_subscribed"},
+		{"handover of emergency bearer services", esm.RequestTypeHandoverEmergency, "", "internet", false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			hi, guard := attachHandoverIndication(tc.requestType, tc.requestedAPN, tc.esmInfoTransfer, "internet")
+			hi, guard := attachHandoverIndication(tc.requestType, tc.requestedAPN, tc.attachAPN)
 			if hi != tc.wantHI || guard != tc.wantGuard {
 				t.Fatalf("got hi=%t guard=%q, want hi=%t guard=%q", hi, guard, tc.wantHI, tc.wantGuard)
 			}

@@ -388,6 +388,10 @@ type Context struct {
 	PDNRequestAPN             string
 	PDNRequestESMInfoTransfer bool
 	PDNRequestPDNType         uint8 // UE-requested PDN type (TS 24.301 §9.9.4.10), 0 if none
+	// DefaultAPN is the subscription default APN from the ULA. APN is the
+	// APN of the attach PDN connection, which is the UE-requested APN when
+	// subscribed.
+	DefaultAPN string
 	// PGW selected for the attach PDN connection, carried to its PDN context
 	// for the Notify-Request decision (TS 23.401 §5.3.2.1 step 25).
 	AttachSelectedPGW     net.IP
@@ -992,6 +996,7 @@ const (
 	AttachStepWaitingULAInterMMETAU    uint8 = 11 // ULR sent after inter-MME context import, waiting ULA
 	AttachStepWaitingS13ECA            uint8 = 12 // ECR sent, waiting ME-Identity-Check-Answer
 	AttachStepWaitingEquipmentIdentity uint8 = 13 // protected Identity Request sent for IMEI/IMEISV
+	AttachStepWaitingESMInfo           uint8 = 14 // ESM Information Request sent for the attach PDN (ciphered options)
 )
 
 // NAS timer names (3GPP TS 24.301).

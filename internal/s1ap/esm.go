@@ -329,7 +329,11 @@ func (s *Server) handlePDNConnectivityRequest(ue *uecontext.Context, req *esm.PD
 		return nil
 	}
 	if requestedAPN == "" {
-		requestedAPN = ue.APN
+		// TS 23.401 §5.10.2: no APN → the default APN.
+		requestedAPN = ue.DefaultAPN
+		if requestedAPN == "" {
+			requestedAPN = ue.APN
+		}
 	}
 	requestedAPN, apnCfg, authorized := canonicalizeRequestedAPN(requestedAPN, ue)
 	if ue.SubscriberAPNConfigs == nil && authorized && apnCfg.ServiceSelection == "" {
@@ -607,6 +611,10 @@ func existingS11TunnelLocked(ue *uecontext.Context, sgwAddr string) (localTEID, 
 
 func (s *Server) handleESMInformationResponse(ue *uecontext.Context, resp *esm.ESMInformationResponse, log *zap.Logger) error {
 	ue.Lock()
+	if ue.AttachStep == uecontext.AttachStepWaitingESMInfo {
+		ue.Unlock()
+		return s.handleAttachESMInformationResponse(ue, resp, log)
+	}
 	pending := ue.PendingPDN
 	if pending == nil || pending.State != "esm-information-pending" {
 		ue.Unlock()
@@ -647,6 +655,37 @@ func (s *Server) handleESMInformationResponse(ue *uecontext.Context, resp *esm.E
 		zap.String("apn", resp.APN),
 		zap.String("pco_hex", hex.EncodeToString(req.PCO)))
 	return s.handlePDNConnectivityRequest(ue, req, log)
+}
+
+// handleAttachESMInformationResponse takes the APN and PCO the UE sent
+// ciphered during attach (TS 24.301 §6.6.1.2) and resumes the attach with
+// the Create Session Request.
+func (s *Server) handleAttachESMInformationResponse(ue *uecontext.Context, resp *esm.ESMInformationResponse, log *zap.Logger) error {
+	ue.Lock()
+	if ue.AttachStep != uecontext.AttachStepWaitingESMInfo {
+		ue.Unlock()
+		return nil
+	}
+	if resp.ProcedureTransactionID != ue.PDNRequestPTI {
+		pendingPTI := ue.PDNRequestPTI
+		ue.Unlock()
+		log.Warn("s1ap: attach: ESM Information Response PTI mismatch; ignored",
+			zap.Uint8("pti", resp.ProcedureTransactionID),
+			zap.Uint8("attach_pti", pendingPTI))
+		return nil
+	}
+	ue.PDNRequestAPN = resp.APN
+	if len(resp.PCO) > 0 {
+		ue.PCO = append([]byte(nil), resp.PCO...)
+	}
+	ue.PDNRequestESMInfoTransfer = false
+	ue.Unlock()
+	log.Info("s1ap: attach: ESM Information Response received; resuming attach",
+		zap.Uint8("pti", resp.ProcedureTransactionID),
+		zap.String("apn", resp.APN),
+		zap.Bool("pco", len(resp.PCO) > 0))
+	s.sendAttachCreateSession(ue, log)
+	return nil
 }
 
 func (s *Server) handleStandaloneBearerAccept(ue *uecontext.Context, accept *esm.ActivateDefaultEPSBearerContextAccept, log *zap.Logger) error {
