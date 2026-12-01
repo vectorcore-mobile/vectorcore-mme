@@ -245,7 +245,6 @@ type Server struct {
 	pendingERABModificationInds    sync.Map // string correlationID -> *pendingERABModificationIndication
 	pendingSessionMBRs             sync.Map // string correlationID -> *sessionMBRTransaction
 	pathSwitchInFlight             sync.Map // uint32 mmeUEID -> struct{}
-	pgwFallbacks                   sync.Map // uint32 mmeUEID -> *pgwFallback (outstanding CSR to a dynamic HSS PGW)
 	pwsTransactions                sync.Map // string -> *pwsTransaction
 	pwsTransactionMu               sync.Mutex
 	pwsTransactionBases            map[string]struct{} // in-flight CBC/procedure/warning identities

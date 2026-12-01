@@ -37,13 +37,6 @@ type CreateSessionRequest struct {
 	// the existing UE context instead of treating the request as a new UE.
 	SGWC_TEID uint32
 
-	// HandoverIndication sets HI in the Indication IE. TS 29.274 Table
-	// 7.2.1-1: set on S11 during a handover from trusted or untrusted
-	// non-3GPP IP access to E-UTRAN (PDN CONNECTIVITY REQUEST type
-	// "handover", TS 23.401 §5.3.2.1 step 12 / §5.10.2 step 2). With HI the
-	// PGW keeps the UE's address from the non-3GPP access.
-	HandoverIndication bool
-
 	// Recovery is the MME's Restart Counter. TS 29.274 Table 7.2.1-1: it is
 	// included when contacting the S-GW for the first time; nil omits it.
 	Recovery *uint8
@@ -65,22 +58,17 @@ func (r *CreateSessionRequest) Encode(seqNum uint32) []byte {
 		EncodeMSISDN(r.MSISDN),
 		EncodeRATType(r.RATType),
 		EncodeServingNetwork(r.ServingNetwork),
-	}
-	if flags := r.indicationFlags(); flags != 0 {
-		ies = append(ies, EncodeIndication(flags))
-	}
-	ies = append(ies,
 		EncodeFTEID(IFTypeS11MME, r.LocalS11TEID, r.LocalS11IP, FTEIDInstanceSender),
 		EncodeFTEID(IFTypeS5S8PGWC, 0, r.PGWIP, 1), // PGW S5/S8 Address for Control Plane or PMIP
 		EncodeULI(r.ULIPLMN, r.ULITAC, r.ULIECI),   // User Location Information (TAI + ECGI)
 		EncodeAPN(r.APN),
 		EncodePDNType(r.PDNType),
-		EncodePAARequest(r.PDNType),
+		EncodePAA(net.IP{0, 0, 0, 0}), // request any IPv4 address
 		EncodeAPNRestriction(APNRestrictionNoRestriction),
 		EncodeAMBR(r.UplinkAMBRKbps, r.DownlinkAMBRKbps),
 		EncodeSelectionMode(SelectionModeMS),
 		bearerCtx,
-	)
+	}
 	if len(r.PCO) > 0 {
 		ies = append(ies, EncodePCO(r.PCO))
 	}
@@ -97,20 +85,6 @@ func (r *CreateSessionRequest) Encode(seqNum uint32) []byte {
 	return Encode(msg)
 }
 
-func (r *CreateSessionRequest) indicationFlags() IndicationFlags {
-	var f IndicationFlags
-	if r.HandoverIndication {
-		f |= IndicationHI
-	}
-	if r.PDNType == PDNTypeIPv4v6 {
-		// TS 29.274 Table 7.2.1-1: DAF is set on S11 when the PDN type,
-		// from the UE request and the subscription, is IPv4v6 (no Gn/Gp
-		// SGSN without dual addressing is reachable from this MME).
-		f |= IndicationDAF
-	}
-	return f
-}
-
 // CreateSessionResponse holds the decoded fields from a GTPv2-C Create Session Response.
 type CreateSessionResponse struct {
 	Cause          uint8
@@ -123,9 +97,7 @@ type CreateSessionResponse struct {
 	PGWU_TEID      uint32
 	PGWU_IP        net.IP
 	UEIPv4         net.IP
-	UEIPv6         net.IP // IPv6 prefix and interface identifier from the PAA
-	UEIPv6Prefix   uint8  // IPv6 prefix length from the PAA
-	PDNType        uint8  // network-selected type from PAA
+	PDNType        uint8 // network-selected type from PAA
 	EBI            uint8
 	PCO            []byte
 	APNRestriction uint8
@@ -170,17 +142,13 @@ func DecodeCreateSessionResponse(m *Message) (*CreateSessionResponse, error) {
 		}
 	}
 
-	// PAA → UE IPv4 and/or IPv6
+	// PAA → UE IPv4
 	paaIE := FindIE(m.IEs, IETypePAA, 0)
 	if paaIE != nil {
 		if len(paaIE.Value) > 0 {
 			resp.PDNType = paaIE.Value[0] & 0x07
 		}
-		if paa, err := DecodePAAAddresses(paaIE); err == nil {
-			resp.UEIPv4 = paa.IPv4.To4()
-			resp.UEIPv6 = paa.IPv6
-			resp.UEIPv6Prefix = paa.IPv6PrefixLen
-		}
+		resp.UEIPv4, _ = DecodePAA(paaIE)
 	}
 
 	if apnRestrictionIE := FindIE(m.IEs, IETypeAPNRestriction, 0); apnRestrictionIE != nil && len(apnRestrictionIE.Value) >= 1 {

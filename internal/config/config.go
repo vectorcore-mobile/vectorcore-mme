@@ -200,13 +200,6 @@ type GatewaySelectionSGWConfig struct {
 type GatewaySelectionPGWConfig struct {
 	PGWAddress      string `yaml:"pgw_address"`
 	PreferS6AStatic bool   `yaml:"prefer_s6a_static"`
-	// HandoverRequiresSubscribedPGW rejects a handover PDN connection
-	// (request type "handover", non-3GPP access → E-UTRAN) with ESM cause #54
-	// when the HSS provided no PDN GW for the APN (TS 23.401 §4.3.8.1,
-	// TS 24.301 §6.5.1.6 b). When false, the MME falls back to normal PGW
-	// selection and still sends Handover Indication. Leave false until the
-	// HSS/AAA reliably provide the Wi-Fi PGW (ULA/IDR MIP6-Agent-Info).
-	HandoverRequiresSubscribedPGW bool `yaml:"handover_requires_subscribed_pgw"`
 }
 
 type NFConfig struct {

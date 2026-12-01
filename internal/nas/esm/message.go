@@ -44,7 +44,6 @@ const (
 	ESMCausePDNTypeIPv4OnlyAllowed     uint8 = 0x32
 	ESMCausePDNTypeIPv6OnlyAllowed     uint8 = 0x33
 	ESMCauseSingleAddressBearerOnly    uint8 = 0x34
-	ESMCausePDNConnectionDoesNotExist  uint8 = 0x36 // #54, TS 24.301 §6.5.1.6
 	ESMCauseProtocolError              uint8 = 0x6F
 )
 

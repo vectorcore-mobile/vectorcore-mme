@@ -313,36 +313,23 @@ func (s *Server) handleInitialUEMessage(remoteAddr string, p *pdu.PDU, ieList []
 	ue.SGsLUFailCause = 0
 	ue.RequestedSMSOnly = ar.AdditionalUpdateType != nil && *ar.AdditionalUpdateType&emm.AdditionalUpdateTypeSMSOnlyBit != 0
 	ue.InitialAttachRequestNAS = hashMMEInput
-	ue.PDNRequestType = 0
-	ue.PDNRequestAPN = ""
-	ue.PDNRequestESMInfoTransfer = false
-	ue.PDNRequestPDNType = 0
 	ue.Unlock()
 
 	// Decode ESM container to get PTI
 	if esmMsg, _ := esm.Decode(ar.ESMContainer); esmMsg != nil {
 		pdnReq := esm.DecodePDNConnectivityRequest(ar.ESMContainer)
 		var pco []byte
-		var requestType uint8
 		if pdnReq != nil {
 			pco = append([]byte(nil), pdnReq.PCO...)
-			requestType = pdnReq.RequestType
 		}
 		ue.Lock()
 		ue.PDNRequestPTI = esmMsg.Header.ProcedureTransactionID
-		if pdnReq != nil {
-			ue.PDNRequestType = pdnReq.RequestType
-			ue.PDNRequestAPN = pdnReq.APN
-			ue.PDNRequestESMInfoTransfer = pdnReq.ESMInformationRequired
-			ue.PDNRequestPDNType = pdnReq.PDNType
-		}
 		ue.ESMContainer = append([]byte(nil), ar.ESMContainer...)
 		ue.PDNRequest = append([]byte(nil), ar.ESMContainer...)
 		ue.PCO = append([]byte(nil), pco...)
 		ue.Unlock()
 		log.Debug("s1ap: decoded Attach Request ESM container",
 			zap.Int("esm_container_len", len(ar.ESMContainer)),
-			zap.Uint8("request_type", requestType),
 			zap.Int("pco_len", len(pco)))
 	}
 
@@ -1156,7 +1143,6 @@ func (s *Server) tryStartInitialAccessModifyBearer(ue *uecontext.Context, trigge
 		ENBU_IP:               append([]byte(nil), pdn.ENBU_IP...),
 		RATType:               gtpv2.RATTypeEUTRAN,
 		IncludeIndicationCRSI: true,
-		HandoverIndication:    handoverIndicationForRequestType(pdn.RequestType),
 		OmitRATType:           true,
 	}
 	sgwS1UIP := append([]byte(nil), pdn.SGWU_IP...)
@@ -1173,7 +1159,6 @@ func (s *Server) tryStartInitialAccessModifyBearer(ue *uecontext.Context, trigge
 		zap.Uint32("sgw_s1u_teid", sgwS1UTEID),
 		zap.String("enb_s1u_address", mbr.ENBU_IP.String()),
 		zap.Uint32("enb_s1u_teid", mbr.ENBU_TEID),
-		zap.Bool("handover_indication", mbr.HandoverIndication),
 		zap.String("transaction_state", "modify-bearer-pending"),
 		zap.Uint64("s1_binding_generation", bindingGeneration))
 	go func() {

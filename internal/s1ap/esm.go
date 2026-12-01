@@ -3,7 +3,6 @@ package s1ap
 import (
 	"context"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"net"
 	"sort"
@@ -66,11 +65,6 @@ func selectedPDNTypeForRequest(policy, configuredType, requested uint8) uint8 {
 	case 1:
 		return esm.PDNTypeIPv6
 	case 2:
-		// TS 23.401 §5.3.1.1: a single-family request is honoured when
-		// IPv4v6 is subscribed.
-		if requested == esm.PDNTypeIPv4 || requested == esm.PDNTypeIPv6 {
-			return requested
-		}
 		return esm.PDNTypeIPv4v6
 	case 3: // IPv4-or-IPv6: the UE's single-family request selects the family.
 		if requested == esm.PDNTypeIPv4 || requested == esm.PDNTypeIPv6 {
@@ -80,27 +74,6 @@ func selectedPDNTypeForRequest(policy, configuredType, requested uint8) uint8 {
 	default:
 		return configuredType
 	}
-}
-
-// nasPDNAddress builds the NAS PDN Address from the Create Session Response
-// PAA. The network-selected PDN type is used when the addresses it needs are
-// present; otherwise the type follows the addresses that are.
-func nasPDNAddress(networkType uint8, v4, v6 net.IP) esm.PDNAddress {
-	hasV4 := v4.To4() != nil
-	hasV6 := v6.To16() != nil && v6.To4() == nil
-	t := networkType
-	switch {
-	case t == esm.PDNTypeIPv4v6 && hasV4 && hasV6,
-		t == esm.PDNTypeIPv6 && hasV6,
-		t == esm.PDNTypeIPv4 && hasV4:
-	case hasV4 && hasV6:
-		t = esm.PDNTypeIPv4v6
-	case hasV6:
-		t = esm.PDNTypeIPv6
-	default:
-		t = esm.PDNTypeIPv4
-	}
-	return esm.PDNAddress{PDNType: t, IPv4: v4, IPv6: v6}
 }
 
 func negotiatedPDNTypeCause(requested, subscribedPolicy, networkSelected uint8, paa net.IP) uint8 {
@@ -284,12 +257,6 @@ func (s *Server) handleESMStatus(ue *uecontext.Context, result *nas.DecodeResult
 }
 
 func (s *Server) handlePDNConnectivityRequest(ue *uecontext.Context, req *esm.PDNConnectivityRequest, log *zap.Logger) error {
-	if rejectHandoverOfEmergencyBearerServices(req.RequestType) {
-		log.Warn("s1ap: rejecting PDN Connectivity Request for handover of emergency bearer services: no emergency P-GW configured",
-			zap.Uint8("request_type", req.RequestType),
-			zap.Uint8("pti", req.ProcedureTransactionID))
-		return s.sendESMReject(ue, req.ProcedureTransactionID, esm.ESMCausePDNConnectionDoesNotExist, log)
-	}
 	requestedAPN := req.APN
 	ue.Lock()
 	if req.ESMInformationRequired {
@@ -304,7 +271,6 @@ func (s *Server) handlePDNConnectivityRequest(ue *uecontext.Context, req *esm.PD
 		ue.PendingPDN = &uecontext.PDNContext{
 			APN:                    requestedAPN,
 			ProcedureTransactionID: req.ProcedureTransactionID,
-			RequestType:            req.RequestType,
 			PDNType:                req.PDNType,
 			UEPCO:                  append([]byte(nil), req.PCO...),
 			State:                  "esm-information-pending",
@@ -324,16 +290,11 @@ func (s *Server) handlePDNConnectivityRequest(ue *uecontext.Context, req *esm.PD
 		log.Info("s1ap: ESM Information Request sent",
 			zap.Uint8("pti", req.ProcedureTransactionID),
 			zap.Uint8("requested_pdn_type", req.PDNType),
-			zap.Uint8("request_type", req.RequestType),
 			zap.String("pco_hex", hex.EncodeToString(req.PCO)))
 		return nil
 	}
 	if requestedAPN == "" {
-		// TS 23.401 §5.10.2: no APN → the default APN.
-		requestedAPN = ue.DefaultAPN
-		if requestedAPN == "" {
-			requestedAPN = ue.APN
-		}
+		requestedAPN = ue.APN
 	}
 	requestedAPN, apnCfg, authorized := canonicalizeRequestedAPN(requestedAPN, ue)
 	if ue.SubscriberAPNConfigs == nil && authorized && apnCfg.ServiceSelection == "" {
@@ -431,9 +392,6 @@ func (s *Server) handlePDNConnectivityRequest(ue *uecontext.Context, req *esm.PD
 	sgwAddr := ""
 	pgwIP := net.IP(s.pgwIP)
 	pgwSource := "static"
-	pgwHost := ""
-	var pgwSelReq gateway.PGWRequest
-	var pgwSelected *gateway.Selection
 	if s.gatewaySel != nil {
 		selCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -443,13 +401,12 @@ func (s *Server) handlePDNConnectivityRequest(ue *uecontext.Context, req *esm.PD
 			return s.sendESMReject(ue, req.ProcedureTransactionID, esm.ESMCauseRequestRejectedUnspecified, log)
 		}
 		gtwCfg := gateway.APNConfiguration{
-			ContextIdentifier:     apnCfg.ContextIdentifier,
-			ServiceSelection:      requestedAPN,
-			MIPHomeAgentAddresses: apnCfg.MIPHomeAgentAddresses,
-			MIPHomeAgentHost:      apnCfg.MIPHomeAgentHost,
-			MIPHomeAgentRealm:     apnCfg.MIPHomeAgentRealm,
-			PDNGWAllocationType:   apnCfg.PDNGWAllocationType,
-			APNOIReplacement:      effectiveAPNOIReplacement,
+			ContextIdentifier:   apnCfg.ContextIdentifier,
+			ServiceSelection:    requestedAPN,
+			MIPHomeAgentAddress: apnCfg.MIPHomeAgentAddress,
+			MIPHomeAgentHost:    apnCfg.MIPHomeAgentHost,
+			PDNGWAllocationType: apnCfg.PDNGWAllocationType,
+			APNOIReplacement:    effectiveAPNOIReplacement,
 		}
 		iface := gateway.LogicalInterfaceS5
 		if roamingState.IsRoaming {
@@ -458,18 +415,7 @@ func (s *Server) handlePDNConnectivityRequest(ue *uecontext.Context, req *esm.PD
 			}
 			iface = gateway.LogicalInterfaceS8
 		}
-		pgwSelReq = gateway.PGWRequest{APN: requestedAPN, HPLMN: roamingState.HPLMN, ServingPLMN: roamingState.ServingPLMN, ServingTAC: ulitac, Interface: iface, APNConfig: &gtwCfg, APNOIReplacement: effectiveAPNOIReplacement, Handover: handoverIndicationForRequestType(req.RequestType)}
-		pgwSel, err := s.gatewaySel.SelectPGWFor(selCtx, pgwSelReq)
-		if errors.Is(err, gateway.ErrNoSubscribedPGWForHandover) {
-			// TS 24.301 §6.5.1.6 b): handover, and the MME has no
-			// information about that PDN connection.
-			log.Warn("s1ap: rejecting handover PDN Connectivity Request: no PDN GW from the HSS for the APN",
-				zap.String("apn", requestedAPN))
-			ue.Lock()
-			releaseEBIReservationLocked(ue, ebi, pendingReservationID)
-			ue.Unlock()
-			return s.sendESMReject(ue, req.ProcedureTransactionID, esm.ESMCausePDNConnectionDoesNotExist, log)
-		}
+		pgwSel, err := s.gatewaySel.SelectPGWFor(selCtx, gateway.PGWRequest{APN: requestedAPN, HPLMN: roamingState.HPLMN, ServingPLMN: roamingState.ServingPLMN, ServingTAC: ulitac, Interface: iface, APNConfig: &gtwCfg, APNOIReplacement: effectiveAPNOIReplacement})
 		if err != nil {
 			log.Warn("s1ap: PGW selection failed for PDN request", zap.Error(err))
 			return s.sendESMReject(ue, req.ProcedureTransactionID, esm.ESMCauseMissingOrUnknownAPN, log)
@@ -477,8 +423,6 @@ func (s *Server) handlePDNConnectivityRequest(ue *uecontext.Context, req *esm.PD
 		sgwAddr = sgwSel.UDPAddr()
 		pgwIP = pgwSel.Address
 		pgwSource = pgwSel.Source
-		pgwHost = pgwSel.Hostname
-		pgwSelected = pgwSel
 		_ = iface
 	}
 
@@ -495,10 +439,7 @@ func (s *Server) handlePDNConnectivityRequest(ue *uecontext.Context, req *esm.PD
 		APN:                     requestedAPN,
 		SelectedPGW:             append(net.IP(nil), pgwIP...),
 		PGWSelectionSource:      pgwSource,
-		SelectedPGWHost:         pgwHost,
-		PGWFromHSS:              pgwSource == gateway.SourceS6A,
 		ProcedureTransactionID:  req.ProcedureTransactionID,
-		RequestType:             req.RequestType,
 		PDNType:                 selectedPDNTypeForRequest(apnCfg.PDNTypePolicy, apnCfg.PDNType, req.PDNType),
 		RequestedPDNType:        req.PDNType,
 		SubscribedPDNType:       apnCfg.PDNType,
@@ -547,17 +488,8 @@ func (s *Server) handlePDNConnectivityRequest(ue *uecontext.Context, req *esm.PD
 		PreemptionVulnerability: apnCfg.PreemptionVulnerability,
 		UplinkAMBRKbps:          apnCfg.APNAMBRUp,
 		DownlinkAMBRKbps:        apnCfg.APNAMBRDown,
-		HandoverIndication:      handoverIndicationForRequestType(req.RequestType),
 	}
-	if csr.HandoverIndication {
-		log.Info("s1ap: PDN Connectivity Request is a handover from non-3GPP access; Create Session Request carries Handover Indication",
-			zap.String("apn", requestedAPN),
-			zap.Uint8("request_type", req.RequestType),
-			zap.String("pgw", net.IP(pgwIP).String()))
-	}
-	s.armPGWFallback(mmeID, pgwSelected, pgwSelReq, csr, false)
 	if err := s.s11.SendCSR(mmeID, csr); err != nil {
-		s.disarmPGWFallback(mmeID)
 		ue.Lock()
 		if ue.PendingPDN == pdn {
 			ue.PendingPDN = nil
@@ -611,10 +543,6 @@ func existingS11TunnelLocked(ue *uecontext.Context, sgwAddr string) (localTEID, 
 
 func (s *Server) handleESMInformationResponse(ue *uecontext.Context, resp *esm.ESMInformationResponse, log *zap.Logger) error {
 	ue.Lock()
-	if ue.AttachStep == uecontext.AttachStepWaitingESMInfo {
-		ue.Unlock()
-		return s.handleAttachESMInformationResponse(ue, resp, log)
-	}
 	pending := ue.PendingPDN
 	if pending == nil || pending.State != "esm-information-pending" {
 		ue.Unlock()
@@ -632,14 +560,11 @@ func (s *Server) handleESMInformationResponse(ue *uecontext.Context, resp *esm.E
 			zap.String("apn", resp.APN))
 		return nil
 	}
-	// The ESM Information Response carries only APN and PCO; the request
-	// type stays the one from the PDN CONNECTIVITY REQUEST, so a handover is
-	// still a handover (TS 24.301 §6.5.1.2).
 	req := &esm.PDNConnectivityRequest{
 		EPSBearerID:            resp.EPSBearerID,
 		ProcedureTransactionID: resp.ProcedureTransactionID,
 		PDNType:                pending.PDNType,
-		RequestType:            pending.RequestType,
+		RequestType:            1,
 		APN:                    resp.APN,
 		PCO:                    append([]byte(nil), pending.UEPCO...),
 	}
@@ -655,37 +580,6 @@ func (s *Server) handleESMInformationResponse(ue *uecontext.Context, resp *esm.E
 		zap.String("apn", resp.APN),
 		zap.String("pco_hex", hex.EncodeToString(req.PCO)))
 	return s.handlePDNConnectivityRequest(ue, req, log)
-}
-
-// handleAttachESMInformationResponse takes the APN and PCO the UE sent
-// ciphered during attach (TS 24.301 §6.6.1.2) and resumes the attach with
-// the Create Session Request.
-func (s *Server) handleAttachESMInformationResponse(ue *uecontext.Context, resp *esm.ESMInformationResponse, log *zap.Logger) error {
-	ue.Lock()
-	if ue.AttachStep != uecontext.AttachStepWaitingESMInfo {
-		ue.Unlock()
-		return nil
-	}
-	if resp.ProcedureTransactionID != ue.PDNRequestPTI {
-		pendingPTI := ue.PDNRequestPTI
-		ue.Unlock()
-		log.Warn("s1ap: attach: ESM Information Response PTI mismatch; ignored",
-			zap.Uint8("pti", resp.ProcedureTransactionID),
-			zap.Uint8("attach_pti", pendingPTI))
-		return nil
-	}
-	ue.PDNRequestAPN = resp.APN
-	if len(resp.PCO) > 0 {
-		ue.PCO = append([]byte(nil), resp.PCO...)
-	}
-	ue.PDNRequestESMInfoTransfer = false
-	ue.Unlock()
-	log.Info("s1ap: attach: ESM Information Response received; resuming attach",
-		zap.Uint8("pti", resp.ProcedureTransactionID),
-		zap.String("apn", resp.APN),
-		zap.Bool("pco", len(resp.PCO) > 0))
-	s.sendAttachCreateSession(ue, log)
-	return nil
 }
 
 func (s *Server) handleStandaloneBearerAccept(ue *uecontext.Context, accept *esm.ActivateDefaultEPSBearerContextAccept, log *zap.Logger) error {
@@ -916,7 +810,6 @@ func (s *Server) handlePendingPDNCSRResult(ue *uecontext.Context, resp *gtpv2.Cr
 	pdn.SGWU_TEID = resp.SGWU_TEID
 	pdn.SGWU_IP = append(net.IP(nil), resp.SGWU_IP...)
 	pdn.UEIPv4 = append(net.IP(nil), resp.UEIPv4...)
-	pdn.UEIPv6 = append(net.IP(nil), resp.UEIPv6...)
 	pdn.NetworkPDNType = resp.PDNType
 	pdn.PGWPCO = append([]byte(nil), resp.PCO...)
 	pdn.State = "activating"
@@ -937,7 +830,7 @@ func (s *Server) handlePendingPDNCSRResult(ue *uecontext.Context, resp *gtpv2.Cr
 	}
 	downgradeCause := negotiatedPDNTypeCause(pdn.RequestedPDNType, pdn.SubscribedPDNTypePolicy, pdn.NetworkPDNType, pdn.UEIPv4)
 	optionalIEs := imsDefaultBearerOptionalIEs(pdn.APN, pdn.QCI, pdn.APNAMBRUp, pdn.APNAMBRDown)
-	activate := esm.EncodeActivateDefaultEPSBearerContextRequest(pti, esmAPN, pdn.DefaultEBI, nasPDNAddress(pdn.NetworkPDNType, pdn.UEIPv4, pdn.UEIPv6), pdn.QCI, pdn.APNAMBRUp, pdn.APNAMBRDown, downgradeCause, pdn.PGWPCO, optionalIEs)
+	activate := esm.EncodePDNConnectivityAcceptWithQoSAndCauseAndOptionalIEs(pti, esmAPN, pdn.DefaultEBI, pdn.UEIPv4, pdn.QCI, pdn.APNAMBRUp, pdn.APNAMBRDown, downgradeCause, pdn.PGWPCO, optionalIEs)
 	protected, _, err := s.protectNAS(ue, activate)
 	if err != nil {
 		log.Warn("s1ap: failed to protect IMS Activate Default EPS Bearer Context Request",
@@ -960,7 +853,6 @@ func (s *Server) handlePendingPDNCSRResult(ue *uecontext.Context, resp *gtpv2.Cr
 		zap.Uint32("apn_ambr_ul", pdn.APNAMBRUp),
 		zap.String("plain_nas_hex", hex.EncodeToString(activate)),
 		zap.String("paa_ipv4", pdn.UEIPv4.String()),
-		zap.String("paa_ipv6", pdn.UEIPv6.String()),
 		zap.Uint32("sgwc_teid", pdn.SGWC_TEID),
 		zap.Uint32("sgwu_teid", pdn.SGWU_TEID),
 		zap.String("pgw_pco_hex", hex.EncodeToString(pdn.PGWPCO)))
@@ -1096,17 +988,6 @@ func releasePendingPDNReservationLocked(ue *uecontext.Context, pdn *uecontext.PD
 	delete(ue.EBIReservations, pdn.DefaultEBI)
 }
 
-// releaseEBIReservationLocked drops the default-bearer EBI reservation made
-// for a PDN request that is rejected before its PDN context exists.
-func releaseEBIReservationLocked(ue *uecontext.Context, ebi uint8, transactionID string) {
-	if ebi == 0 {
-		return
-	}
-	if res, ok := ue.EBIReservations[ebi]; ok && res.TransactionID == transactionID {
-		delete(ue.EBIReservations, ebi)
-	}
-}
-
 func findPDNByLinkedEBILocked(ue *uecontext.Context, linkedEBI uint8) *uecontext.PDNContext {
 	if linkedEBI == 0 {
 		return nil
@@ -1232,25 +1113,4 @@ func pdnDisconnectInProgress(pdn *uecontext.PDNContext) bool {
 	default:
 		return false
 	}
-}
-
-// handoverIndicationForRequestType reports whether S11 Create Session and
-// Modify Bearer Requests for a PDN connection carry Handover Indication:
-// TS 23.401 §5.10.2 steps 2 and 13, TS 29.274 Tables 7.2.1-1 / 7.2.7-1 (HI
-// on S11 during a handover from non-3GPP IP access to E-UTRAN). Request
-// type 6 (handover of emergency bearer services) is not covered here: the
-// MME has no emergency configuration and rejects it separately.
-func handoverIndicationForRequestType(requestType uint8) bool {
-	return requestType == esm.RequestTypeHandover
-}
-
-// rejectHandoverOfEmergencyBearerServices reports whether a PDN CONNECTIVITY
-// REQUEST must be rejected with ESM cause #54 "PDN connection does not
-// exist". TS 24.301 §6.5.1.6 e): for request type "handover of emergency
-// bearer services" the MME rejects when it has no information about a P-GW
-// providing emergency bearer services or no P-GW address in its emergency
-// configuration data. This MME has no emergency configuration (TS 23.401
-// §4.3.12.4) and the HSS stores no emergency P-GW, so it always rejects.
-func rejectHandoverOfEmergencyBearerServices(requestType uint8) bool {
-	return requestType == esm.RequestTypeHandoverEmergency
 }

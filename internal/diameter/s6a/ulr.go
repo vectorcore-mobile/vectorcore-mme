@@ -3,7 +3,6 @@ package s6a
 import (
 	"encoding/hex"
 	"fmt"
-	"net"
 
 	"github.com/fiorix/go-diameter/v4/diam"
 	"github.com/fiorix/go-diameter/v4/diam/avp"
@@ -120,124 +119,48 @@ func (h *Handlers) buildULR(sessionID, imsi string, plmn [3]byte, destHost, dest
 	return m
 }
 
-// S6a APN-Configuration-Profile AVPs (TS 29.272 §7.3.34, §7.3.35), shared by
-// the ULA and the IDR.
-type mipHomeAgentHostAVP struct {
-	DestinationRealm datatype.DiameterIdentity `avp:"Destination-Realm"`
-	DestinationHost  datatype.DiameterIdentity `avp:"Destination-Host"`
-}
-
-type mip6AgentInfoAVP struct {
-	MIPHomeAgentAddress []datatype.Address  `avp:"MIP-Home-Agent-Address"`
-	MIPHomeAgentHost    mipHomeAgentHostAVP `avp:"MIP-Home-Agent-Host"`
-}
-
-type ambrAVP struct {
-	MaxRequestedBandwidthDL uint32 `avp:"Max-Requested-Bandwidth-DL"`
-	MaxRequestedBandwidthUL uint32 `avp:"Max-Requested-Bandwidth-UL"`
-}
-
-type allocationRetentionPriorityAVP struct {
-	PriorityLevel           uint32 `avp:"Priority-Level"`
-	PreemptionCapability    int32  `avp:"Pre-emption-Capability"`
-	PreemptionVulnerability int32  `avp:"Pre-emption-Vulnerability"`
-}
-
-type epsSubscribedQoSProfileAVP struct {
-	QoSClassIdentifier          int32                          `avp:"QoS-Class-Identifier"`
-	AllocationRetentionPriority allocationRetentionPriorityAVP `avp:"Allocation-Retention-Priority"`
-}
-
-type apnConfigAVP struct {
-	ContextIdentifier       uint32                     `avp:"Context-Identifier"`
-	ServiceSelection        string                     `avp:"Service-Selection"`
-	MIP6AgentInfo           mip6AgentInfoAVP           `avp:"MIP6-Agent-Info"`
-	PDNGWAllocationType     *int32                     `avp:"PDN-GW-Allocation-Type"` // nil: AVP absent
-	PDNType                 int32                      `avp:"PDN-Type"`
-	EPSSubscribedQoSProfile epsSubscribedQoSProfileAVP `avp:"EPS-Subscribed-QoS-Profile"`
-	AMBR                    ambrAVP                    `avp:"AMBR"`
-	APNOIReplacement        string                     `avp:"APN-OI-Replacement"`
-}
-
-type apnProfileAVP struct {
-	ContextIdentifier            uint32         `avp:"Context-Identifier"`
-	AllAPNConfigurationsIncluded int32          `avp:"All-APN-Configurations-Included-Indicator"`
-	APNConfiguration             []apnConfigAVP `avp:"APN-Configuration"`
-}
-
-// mipHomeAgentAddresses keeps every MIP-Home-Agent-Address (one IPv4 and/or
-// one IPv6 address, TS 29.272 §7.3.45), dropping values that are not an IP
-// address; the PGW selection picks the family.
-func mipHomeAgentAddresses(addrs []datatype.Address) []net.IP {
-	var out []net.IP
-	for _, a := range addrs {
-		if len(a) == net.IPv4len || len(a) == net.IPv6len {
-			out = append(out, append(net.IP(nil), a...))
-		}
-	}
-	return out
-}
-
-// mip6AgentInfoLogFields describes MIP6-Agent-Info for the APN profile logs.
-func mip6AgentInfoLogFields(addrs []net.IP, host, realm string) []zap.Field {
-	var fields []zap.Field
-	if host != "" {
-		fields = append(fields, zap.String("mip_home_agent_host", host))
-	}
-	if realm != "" {
-		fields = append(fields, zap.String("mip_home_agent_realm", realm))
-	}
-	if len(addrs) > 0 {
-		s := make([]string, len(addrs))
-		for i, ip := range addrs {
-			s[i] = ip.String()
-		}
-		fields = append(fields, zap.Strings("mip_home_agent_addr", s))
-	}
-	return fields
-}
-
-// All-APN-Configurations-Included-Indicator (TS 29.272 §7.3.33).
-const (
-	allAPNConfigurationsIncluded           int32 = 0
-	modifiedAddedAPNConfigurationsIncluded int32 = 1
-)
-
-// apnConfigurations converts the profile's APN-Configurations, keyed by
-// Service-Selection; entries without an APN are skipped.
-func (p apnProfileAVP) apnConfigurations() map[string]gateway.APNConfiguration {
-	out := make(map[string]gateway.APNConfiguration, len(p.APNConfiguration))
-	for _, selected := range p.APNConfiguration {
-		cfg := gateway.APNConfiguration{
-			ContextIdentifier:       selected.ContextIdentifier,
-			ServiceSelection:        selected.ServiceSelection,
-			MIPHomeAgentAddresses:   mipHomeAgentAddresses(selected.MIP6AgentInfo.MIPHomeAgentAddress),
-			MIPHomeAgentHost:        string(selected.MIP6AgentInfo.MIPHomeAgentHost.DestinationHost),
-			MIPHomeAgentRealm:       string(selected.MIP6AgentInfo.MIPHomeAgentHost.DestinationRealm),
-			APNOIReplacement:        selected.APNOIReplacement,
-			PDNGWAllocationType:     copyInt32Ptr(selected.PDNGWAllocationType),
-			PDNType:                 pdnPolicyDefaultType(uint8(selected.PDNType)),
-			PDNTypePolicy:           uint8(selected.PDNType),
-			QCI:                     uint8(selected.EPSSubscribedQoSProfile.QoSClassIdentifier),
-			ARPPriority:             uint8(selected.EPSSubscribedQoSProfile.AllocationRetentionPriority.PriorityLevel),
-			PreemptionCapability:    selected.EPSSubscribedQoSProfile.AllocationRetentionPriority.PreemptionCapability == 0,
-			PreemptionVulnerability: selected.EPSSubscribedQoSProfile.AllocationRetentionPriority.PreemptionVulnerability == 0,
-			APNAMBRDown:             selected.AMBR.MaxRequestedBandwidthDL,
-			APNAMBRUp:               selected.AMBR.MaxRequestedBandwidthUL,
-		}
-		if cfg.ServiceSelection != "" {
-			out[cfg.ServiceSelection] = cfg
-		}
-	}
-	return out
-}
-
 // handleULA processes an Update-Location-Answer from the HSS.
 func (h *Handlers) handleULA(c diam.Conn, m *diam.Message) {
+	type MIPHomeAgentHost struct {
+		DestinationRealm datatype.DiameterIdentity `avp:"Destination-Realm"`
+		DestinationHost  datatype.DiameterIdentity `avp:"Destination-Host"`
+	}
+	type MIP6AgentInfo struct {
+		MIPHomeAgentAddress []datatype.Address `avp:"MIP-Home-Agent-Address"`
+		MIPHomeAgentHost    MIPHomeAgentHost   `avp:"MIP-Home-Agent-Host"`
+	}
+	type AMBR struct {
+		MaxRequestedBandwidthDL uint32 `avp:"Max-Requested-Bandwidth-DL"`
+		MaxRequestedBandwidthUL uint32 `avp:"Max-Requested-Bandwidth-UL"`
+	}
+	type AllocationRetentionPriority struct {
+		PriorityLevel           uint32 `avp:"Priority-Level"`
+		PreemptionCapability    int32  `avp:"Pre-emption-Capability"`
+		PreemptionVulnerability int32  `avp:"Pre-emption-Vulnerability"`
+	}
+	type EPSSubscribedQoSProfile struct {
+		QoSClassIdentifier          int32                       `avp:"QoS-Class-Identifier"`
+		AllocationRetentionPriority AllocationRetentionPriority `avp:"Allocation-Retention-Priority"`
+	}
+	type APNConfig struct {
+		ContextIdentifier       uint32                  `avp:"Context-Identifier"`
+		ServiceSelection        string                  `avp:"Service-Selection"`
+		MIP6AgentInfo           MIP6AgentInfo           `avp:"MIP6-Agent-Info"`
+		PDNGWAllocationType     int32                   `avp:"PDN-GW-Allocation-Type"`
+		PDNType                 int32                   `avp:"PDN-Type"`
+		EPSSubscribedQoSProfile EPSSubscribedQoSProfile `avp:"EPS-Subscribed-QoS-Profile"`
+		AMBR                    AMBR                    `avp:"AMBR"`
+		APNOIReplacement        string                  `avp:"APN-OI-Replacement"`
+	}
+	type APNProfile struct {
+		ContextIdentifier            uint32      `avp:"Context-Identifier"`
+		AllAPNConfigurationsIncluded int32       `avp:"All-APN-Configurations-Included-Indicator"`
+		APNConfiguration             []APNConfig `avp:"APN-Configuration"`
+	}
 	type SubscriptionData struct {
 		MSISDN                          datatype.OctetString   `avp:"MSISDN"`
-		AMBR                            ambrAVP                `avp:"AMBR"`
-		APNConfigurationProfile         apnProfileAVP          `avp:"APN-Configuration-Profile"`
+		AMBR                            AMBR                   `avp:"AMBR"`
+		APNConfigurationProfile         APNProfile             `avp:"APN-Configuration-Profile"`
 		AccessRestrictionData           uint32                 `avp:"Access-Restriction-Data"`
 		NetworkAccessMode               int32                  `avp:"Network-Access-Mode"`
 		SubscribedPeriodicRAUTAUTimer   uint32                 `avp:"Subscribed-Periodic-RAU-TAU-Timer"`
@@ -308,6 +231,7 @@ func (h *Handlers) handleULA(c diam.Conn, m *diam.Message) {
 
 	profile := &gateway.SubscriberProfile{
 		DefaultContextID:                ula.SubscriptionData.APNConfigurationProfile.ContextIdentifier,
+		APNs:                            make(map[string]gateway.APNConfiguration),
 		UEAMBRDown:                      ula.SubscriptionData.AMBR.MaxRequestedBandwidthDL,
 		UEAMBRUp:                        ula.SubscriptionData.AMBR.MaxRequestedBandwidthUL,
 		AccessRestrictionData:           gateway.AccessRestrictionData(ula.SubscriptionData.AccessRestrictionData),
@@ -320,7 +244,29 @@ func (h *Handlers) handleULA(c diam.Conn, m *diam.Message) {
 		MPSPriority:                     gateway.MPSPriority(ula.SubscriptionData.MPSPriority),
 		RegionalSubscriptionZoneCodes:   regionalZoneCodes,
 	}
-	profile.APNs = ula.SubscriptionData.APNConfigurationProfile.apnConfigurations()
+	for _, selected := range ula.SubscriptionData.APNConfigurationProfile.APNConfiguration {
+		cfg := gateway.APNConfiguration{
+			ContextIdentifier:       selected.ContextIdentifier,
+			ServiceSelection:        selected.ServiceSelection,
+			MIPHomeAgentHost:        string(selected.MIP6AgentInfo.MIPHomeAgentHost.DestinationHost),
+			APNOIReplacement:        selected.APNOIReplacement,
+			PDNGWAllocationType:     &selected.PDNGWAllocationType,
+			PDNType:                 pdnPolicyDefaultType(uint8(selected.PDNType)),
+			PDNTypePolicy:           uint8(selected.PDNType),
+			QCI:                     uint8(selected.EPSSubscribedQoSProfile.QoSClassIdentifier),
+			ARPPriority:             uint8(selected.EPSSubscribedQoSProfile.AllocationRetentionPriority.PriorityLevel),
+			PreemptionCapability:    selected.EPSSubscribedQoSProfile.AllocationRetentionPriority.PreemptionCapability == 0,
+			PreemptionVulnerability: selected.EPSSubscribedQoSProfile.AllocationRetentionPriority.PreemptionVulnerability == 0,
+			APNAMBRDown:             selected.AMBR.MaxRequestedBandwidthDL,
+			APNAMBRUp:               selected.AMBR.MaxRequestedBandwidthUL,
+		}
+		if len(selected.MIP6AgentInfo.MIPHomeAgentAddress) > 0 {
+			cfg.MIPHomeAgentAddress = []byte(selected.MIP6AgentInfo.MIPHomeAgentAddress[0])
+		}
+		if cfg.ServiceSelection != "" {
+			profile.APNs[cfg.ServiceSelection] = cfg
+		}
+	}
 	apnCfg := profile.DefaultAPNConfiguration()
 	apn := ""
 	if apnCfg != nil {
@@ -364,10 +310,13 @@ func (h *Handlers) handleULA(c diam.Conn, m *diam.Message) {
 			zap.Bool("preemption_vulnerability", cfg.PreemptionVulnerability),
 			zap.Uint32("apn_ambr_dl", cfg.APNAMBRDown),
 			zap.Uint32("apn_ambr_ul", cfg.APNAMBRUp),
+			zap.String("mip_home_agent_host", cfg.MIPHomeAgentHost),
 		}
-		fields = append(fields, mip6AgentInfoLogFields(cfg.MIPHomeAgentAddresses, cfg.MIPHomeAgentHost, cfg.MIPHomeAgentRealm)...)
 		if cfg.PDNGWAllocationType != nil {
 			fields = append(fields, zap.Int32("pdn_gw_allocation_type", *cfg.PDNGWAllocationType))
+		}
+		if len(cfg.MIPHomeAgentAddress) > 0 {
+			fields = append(fields, zap.String("mip_home_agent_addr", cfg.MIPHomeAgentAddress.String()))
 		}
 		h.log.Info("s6a: ULA APN profile", fields...)
 	}
@@ -412,12 +361,4 @@ func pdnPolicyDefaultType(policy uint8) uint8 {
 	default:
 		return 1
 	}
-}
-
-func copyInt32Ptr(v *int32) *int32 {
-	if v == nil {
-		return nil
-	}
-	c := *v
-	return &c
 }

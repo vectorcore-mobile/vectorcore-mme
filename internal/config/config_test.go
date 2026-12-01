@@ -56,7 +56,6 @@ gateway_selection:
   pgw:
     pgw_address: "127.0.0.4"
     prefer_s6a_static: true
-    handover_requires_subscribed_pgw: true
 `)
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
@@ -79,9 +78,6 @@ gateway_selection:
 	}
 	if !cfg.GatewaySelection.PGW.PreferS6AStatic {
 		t.Fatal("prefer_s6a_static not parsed")
-	}
-	if !cfg.GatewaySelection.PGW.HandoverRequiresSubscribedPGW {
-		t.Fatal("handover_requires_subscribed_pgw not parsed")
 	}
 	if got, want := gateway.RootDomain(cfg.NF, cfg.GatewaySelection.DNS.RootDomain), "epc.mnc001.mcc001.3gppnetwork.org"; got != want {
 		t.Fatalf("derived root domain = %q, want %q", got, want)

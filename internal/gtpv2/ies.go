@@ -86,41 +86,16 @@ func EncodeRATType(rat uint8) IE {
 	return IE{Type: IETypeRATType, Instance: 0, Value: []byte{rat}}
 }
 
-// IndicationFlags is a set of Indication IE flags (TS 29.274 §8.12,
-// Figure 8.12-1). A message carries at most one Indication IE, so every flag
-// that applies to it must be combined into one set and encoded once.
-//
-// Each flag is the bit's mask shifted into the byte of its value octet:
-// octet 5 (the first value octet) is the most significant byte.
-type IndicationFlags uint64
-
-// indicationValueLen is the encoded value length. Eight octets (octets 5-12)
-// match the Indication IEs the MME has always sent on S11 (reference Cisco
-// captures); unknown trailing flags are zero.
-const indicationValueLen = 8
-
-func indicationFlag(octet int, mask byte) IndicationFlags {
-	return IndicationFlags(mask) << (8 * (indicationValueLen - 1 - (octet - 5)))
+// EncodeIndicationCRSI encodes an Indication IE with only CRSI set.
+// This matches the reference piggybacked Modify Bearer Request used on the IMS path.
+func EncodeIndicationCRSI() IE {
+	return IE{Type: IETypeIndication, Instance: 0, Value: []byte{0x00, 0x10, 0, 0, 0, 0, 0, 0}}
 }
 
-var (
-	// Octet 5.
-	IndicationDAF = indicationFlag(5, 0x80) // Dual Address Bearer Flag
-	IndicationHI  = indicationFlag(5, 0x20) // Handover Indication
-	IndicationOI  = indicationFlag(5, 0x08) // Operation Indication
-	// Octet 6.
-	IndicationCRSI = indicationFlag(6, 0x10) // Change Reporting Support Indication
-)
-
-// Has reports whether every flag in want is set.
-func (f IndicationFlags) Has(want IndicationFlags) bool { return f&want == want }
-
-// EncodeIndication encodes one Indication IE carrying all flags in f.
-// Callers omit the IE when f is zero.
-func EncodeIndication(f IndicationFlags) IE {
-	val := make([]byte, indicationValueLen)
-	binary.BigEndian.PutUint64(val, uint64(f))
-	return IE{Type: IETypeIndication, Instance: 0, Value: val}
+// EncodeIndicationOI encodes an Indication IE with only OI set.
+// This matches the Cisco MME Delete Session Request shape captured on S11.
+func EncodeIndicationOI() IE {
+	return IE{Type: IETypeIndication, Instance: 0, Value: []byte{0x08, 0x00, 0, 0, 0, 0, 0, 0}}
 }
 
 // EncodeServingNetwork encodes the Serving Network IE (3-byte PLMN BCD: MCC+MNC TS 24.008 §10.5.1.13).
@@ -164,80 +139,21 @@ func EncodeAPNRestriction(restriction uint8) IE {
 	return IE{Type: IETypeAPNRestriction, Instance: 0, Value: []byte{restriction}}
 }
 
-// paaIPv6RequestPrefixLen is the IPv6 prefix length sent in a Create Session
-// Request PAA; the address itself is unspecified (dynamic allocation).
-const paaIPv6RequestPrefixLen = 64
-
-// EncodePAARequest encodes the PAA of a Create Session Request for pdnType
-// with unspecified addresses, asking the PGW to allocate them
-// (TS 29.274 §8.14, Table 7.2.1-1: the PAA PDN type matches the PDN Type IE).
-// Types other than IPv6 and IPv4v6 request an IPv4 address.
-func EncodePAARequest(pdnType uint8) IE {
-	switch pdnType {
-	case PDNTypeIPv6:
-		val := make([]byte, 1+1+net.IPv6len)
-		val[0], val[1] = PDNTypeIPv6, paaIPv6RequestPrefixLen
-		return IE{Type: IETypePAA, Instance: 0, Value: val}
-	case PDNTypeIPv4v6:
-		val := make([]byte, 1+1+net.IPv6len+net.IPv4len)
-		val[0], val[1] = PDNTypeIPv4v6, paaIPv6RequestPrefixLen
-		return IE{Type: IETypePAA, Instance: 0, Value: val}
-	default:
-		return EncodePAA(nil)
-	}
-}
-
-// PAA is a decoded PDN Address Allocation (TS 29.274 §8.14). IPv6 holds the
-// IPv6 prefix and interface identifier as sent by the PGW.
-type PAA struct {
-	PDNType       uint8
-	IPv4          net.IP
-	IPv6PrefixLen uint8
-	IPv6          net.IP
-}
-
-// DecodePAAAddresses decodes an IPv4, IPv6 or IPv4v6 PAA.
-func DecodePAAAddresses(ie *IE) (PAA, error) {
-	if ie == nil || len(ie.Value) < 1 {
-		return PAA{}, fmt.Errorf("gtpv2: nil or empty PAA IE")
-	}
-	v := ie.Value
-	p := PAA{PDNType: v[0] & 0x07}
-	switch p.PDNType {
-	case PDNTypeIPv4:
-		if len(v) < 1+net.IPv4len {
-			return PAA{}, fmt.Errorf("gtpv2: PAA IPv4 too short (%d bytes)", len(v))
-		}
-		p.IPv4 = append(net.IP(nil), v[1:5]...)
-	case PDNTypeIPv6:
-		if len(v) < 2+net.IPv6len {
-			return PAA{}, fmt.Errorf("gtpv2: PAA IPv6 too short (%d bytes)", len(v))
-		}
-		p.IPv6PrefixLen = v[1]
-		p.IPv6 = append(net.IP(nil), v[2:18]...)
-	case PDNTypeIPv4v6:
-		if len(v) < 2+net.IPv6len+net.IPv4len {
-			return PAA{}, fmt.Errorf("gtpv2: PAA IPv4v6 too short (%d bytes)", len(v))
-		}
-		p.IPv6PrefixLen = v[1]
-		p.IPv6 = append(net.IP(nil), v[2:18]...)
-		p.IPv4 = append(net.IP(nil), v[18:22]...)
-	default:
-		return PAA{}, fmt.Errorf("gtpv2: unsupported PDN type %d in PAA", p.PDNType)
-	}
-	return p, nil
-}
-
-// DecodePAA extracts the IPv4 address from an IPv4 or IPv4v6 PAA IE.
+// DecodePAA extracts the IPv4 address from a PAA IE.
 func DecodePAA(ie *IE) (net.IP, error) {
-	p, err := DecodePAAAddresses(ie)
-	if err != nil {
-		return nil, err
+	if ie == nil || len(ie.Value) < 1 {
+		return nil, fmt.Errorf("gtpv2: nil or empty PAA IE")
 	}
-	if p.IPv4 == nil {
-		return nil, fmt.Errorf("gtpv2: PAA of PDN type %d has no IPv4 address", p.PDNType)
+	pdnType := ie.Value[0] & 0x07
+	switch pdnType {
+	case PDNTypeIPv4:
+		if len(ie.Value) < 5 {
+			return nil, fmt.Errorf("gtpv2: PAA IPv4 too short (%d bytes)", len(ie.Value))
+		}
+		return net.IP(ie.Value[1:5]).To4(), nil
+	default:
+		return nil, fmt.Errorf("gtpv2: unsupported PDN type %d in PAA", pdnType)
 	}
-	return p.IPv4.To4(), nil
 }
 
 // EncodeAMBR encodes the Aggregate Maximum Bit Rate IE (TS 29.274 §8.7).

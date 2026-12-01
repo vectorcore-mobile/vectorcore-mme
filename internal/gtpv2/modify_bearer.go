@@ -30,14 +30,7 @@ type ModifyBearerRequest struct {
 	ENBU_IP               net.IP
 	RATType               uint8
 	IncludeIndicationCRSI bool
-	// HandoverIndication sets HI in the Indication IE. TS 23.401 §5.3.2.1
-	// step 23 / §5.10.2 step 13 and TS 29.274 Table 7.2.7-1: set on S11 when
-	// the PDN connection was requested with type "handover" (non-3GPP IP
-	// access to E-UTRAN), so the S-GW sends Modify Bearer Request (HI) on
-	// S5/S8 and the PGW moves the downlink path from the non-3GPP access.
-	// Shares the one Indication IE with CRSI when both are set.
-	HandoverIndication bool
-	OmitRATType        bool
+	OmitRATType           bool
 	// MMEC_TEID/MMEC_IP: new MME S11 C-plane F-TEID for inter-MME TAU.
 	// When MMEC_TEID != 0, a Sender F-TEID IE (IFTypeS11MME) is included so the SGW
 	// updates its C-plane downlink path to point at the new MME.
@@ -45,17 +38,6 @@ type ModifyBearerRequest struct {
 	MMEC_IP   net.IP
 	// CorrelationID is local-only state used to route asynchronous MBR responses.
 	CorrelationID string
-}
-
-func (r *ModifyBearerRequest) indicationFlags() IndicationFlags {
-	var f IndicationFlags
-	if r.HandoverIndication {
-		f |= IndicationHI
-	}
-	if r.IncludeIndicationCRSI {
-		f |= IndicationCRSI
-	}
-	return f
 }
 
 type ModifyBearerResponse struct {
@@ -71,8 +53,8 @@ type ModifyBearerResponse struct {
 // Encode returns the wire bytes for this MBR with the given sequence number.
 func (r *ModifyBearerRequest) Encode(seqNum uint32) []byte {
 	ies := make([]IE, 0, 3+len(r.bearers()))
-	if flags := r.indicationFlags(); flags != 0 {
-		ies = append(ies, EncodeIndication(flags))
+	if r.IncludeIndicationCRSI {
+		ies = append(ies, EncodeIndicationCRSI())
 	}
 	if !r.OmitRATType {
 		ies = append(ies, EncodeRATType(r.RATType))

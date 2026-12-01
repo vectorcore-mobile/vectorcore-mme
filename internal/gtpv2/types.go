@@ -90,13 +90,11 @@ const (
 	CauseMandatoryIEIncorrect        uint8 = 69
 	CauseMandatoryIEMissing          uint8 = 70
 	CauseSystemFailure               uint8 = 72
-	CauseNoResourcesAvailable        uint8 = 73
 	CauseAllDynamicAddressesOccupied uint8 = 84
 	CauseUEIsNotResponding           uint8 = 87
 	CauseUnableToPageUE              uint8 = 90
 	CauseUERefuses                   uint8 = 88
 	CauseRequestRejected             uint8 = 94
-	CauseRemotePeerNotResponding     uint8 = 100
 	CauseConditionalIEMissing        uint8 = 103
 	CauseUEAlreadyReattached         uint8 = 115
 
@@ -160,10 +158,6 @@ func CauseName(cause uint8) string {
 		return "Mandatory IE missing"
 	case CauseSystemFailure:
 		return "System failure"
-	case CauseNoResourcesAvailable:
-		return "No resources available"
-	case CauseRemotePeerNotResponding:
-		return "Remote peer not responding"
 	case CauseAllDynamicAddressesOccupied:
 		return "All dynamic addresses are occupied"
 	case CauseUEIsNotResponding:

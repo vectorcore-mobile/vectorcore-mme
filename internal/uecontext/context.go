@@ -382,26 +382,6 @@ type Context struct {
 	PCO           []byte // UE-requested PCO from PDN Connectivity Request
 	PGWPCO        []byte // P-GW returned PCO from Create Session Response
 
-	// Attach PDN CONNECTIVITY REQUEST: request type (TS 24.301 §9.9.4.14),
-	// the APN if the UE included one, and the ESM information transfer flag.
-	PDNRequestType            uint8
-	PDNRequestAPN             string
-	PDNRequestESMInfoTransfer bool
-	PDNRequestPDNType         uint8 // UE-requested PDN type (TS 24.301 §9.9.4.10), 0 if none
-	// DefaultAPN is the subscription default APN from the ULA. APN is the
-	// APN of the attach PDN connection, which is the UE-requested APN when
-	// subscribed.
-	DefaultAPN string
-	// PGW selected for the attach PDN connection, carried to its PDN context
-	// for the Notify-Request decision (TS 23.401 §5.3.2.1 step 25).
-	AttachSelectedPGW     net.IP
-	AttachSelectedPGWHost string
-	AttachPGWFromHSS      bool
-
-	// SubscriberToBeRestoredInHSS: an HSS answered a Notify-Request with
-	// DIAMETER_ERROR_UNKNOWN_SERVING_NODE (TS 29.272 §5.2.5.1.2).
-	SubscriberToBeRestoredInHSS bool
-
 	// S11 GTPv2-C bearer state (populated after CSRsp)
 	LocalS11TEID              uint32
 	SGWAddress                string
@@ -413,7 +393,6 @@ type Context struct {
 	ENBU_IP                   net.IP
 	DefaultEBI                uint8
 	UEIPv4                    net.IP
-	UEIPv6                    net.IP // attach PDN IPv6 prefix and interface identifier (PAA)
 	PDNs                      map[string]*PDNContext
 	PendingPDN                *PDNContext
 	DedicatedBearers          map[uint8]*DedicatedBearerContext
@@ -528,9 +507,8 @@ type Context struct {
 type SubscriberAPNConfig struct {
 	ContextIdentifier       uint32
 	ServiceSelection        string
-	MIPHomeAgentAddresses   []net.IP
+	MIPHomeAgentAddress     net.IP
 	MIPHomeAgentHost        string
-	MIPHomeAgentRealm       string
 	APNOIReplacement        string
 	PDNGWAllocationType     *int32
 	PDNType                 uint8
@@ -547,15 +525,11 @@ type PDNContext struct {
 	APN                     string
 	SelectedPGW             net.IP
 	PGWSelectionSource      string
-	SelectedPGWHost         string // PGW FQDN when selection gave one (DNS target, MIP-Home-Agent-Host)
-	PGWFromHSS              bool   // PGW was the HSS-provided one (MIP6-Agent-Info)
-	PGWIdentityNotified     bool   // Notify-Request with the PGW identity already decided for this PDN
 	LogicalPGWInterface     LogicalPGWInterface
 	PGWHPLMN                plmn.PLMN
 	APNOIReplacement        string
 	ProcedureTransactionID  uint8
 	DisconnectPTI           uint8
-	RequestType             uint8 // PDN CONNECTIVITY REQUEST request type (TS 24.301 §9.9.4.14); "handover" → HI on S11 CSR and MBR
 	PDNType                 uint8
 	RequestedPDNType        uint8
 	SubscribedPDNType       uint8
@@ -579,7 +553,6 @@ type PDNContext struct {
 	ENBU_TEID    uint32
 	ENBU_IP      net.IP
 	UEIPv4       net.IP
-	UEIPv6       net.IP // IPv6 prefix and interface identifier from the PAA
 	UEPCO        []byte
 	PGWPCO       []byte
 	// InitialERABAggregationPending holds the already protected IMS default
@@ -996,7 +969,6 @@ const (
 	AttachStepWaitingULAInterMMETAU    uint8 = 11 // ULR sent after inter-MME context import, waiting ULA
 	AttachStepWaitingS13ECA            uint8 = 12 // ECR sent, waiting ME-Identity-Check-Answer
 	AttachStepWaitingEquipmentIdentity uint8 = 13 // protected Identity Request sent for IMEI/IMEISV
-	AttachStepWaitingESMInfo           uint8 = 14 // ESM Information Request sent for the attach PDN (ciphered options)
 )
 
 // NAS timer names (3GPP TS 24.301).

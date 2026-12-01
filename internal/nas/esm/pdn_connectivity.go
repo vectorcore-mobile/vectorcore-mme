@@ -14,15 +14,6 @@ const (
 	PDNTypeNonIP  uint8 = 0x05
 )
 
-// Request type values (TS 24.301 §9.9.4.14, coded per TS 24.008 §10.5.6.17).
-// Value 3 is unused and treated as initial request.
-const (
-	RequestTypeInitial           uint8 = 0x01
-	RequestTypeHandover          uint8 = 0x02
-	RequestTypeEmergency         uint8 = 0x04
-	RequestTypeHandoverEmergency uint8 = 0x06
-)
-
 // PDNConnectivityRequest holds the decoded ESM PDN Connectivity Request.
 type PDNConnectivityRequest struct {
 	EPSBearerID            uint8
@@ -388,51 +379,6 @@ func EncodePDNConnectivityAcceptWithQoSAndCause(pti uint8, apn string, ebi uint8
 // optional inter-system mobility IEs. Existing callers that do not select
 // them continue to use EncodePDNConnectivityAcceptWithQoSAndCause.
 func EncodePDNConnectivityAcceptWithQoSAndCauseAndOptionalIEs(pti uint8, apn string, ebi uint8, ueIPv4 net.IP, qci uint8, apnAMBRUpBps uint32, apnAMBRDownBps uint32, esmCause uint8, pco []byte, optionalIEs ActivateDefaultBearerOptionalIEs) []byte {
-	return EncodeActivateDefaultEPSBearerContextRequest(pti, apn, ebi, PDNAddress{PDNType: PDNTypeIPv4, IPv4: ueIPv4}, qci, apnAMBRUpBps, apnAMBRDownBps, esmCause, pco, optionalIEs)
-}
-
-// PDNAddress is the PDN Address IE of the Activate Default EPS Bearer
-// Context Request (TS 24.301 §9.9.4.9). IPv6 is the address from the PGW
-// PAA; the UE is given its interface identifier (the last 8 octets).
-type PDNAddress struct {
-	PDNType uint8
-	IPv4    net.IP
-	IPv6    net.IP
-}
-
-// ipv6InterfaceIdentifier returns the last 8 octets of an IPv6 address, or
-// zeros when there is none.
-func ipv6InterfaceIdentifier(ip net.IP) []byte {
-	iid := make([]byte, 8)
-	if v6 := ip.To16(); v6 != nil && ip.To4() == nil {
-		copy(iid, v6[8:])
-	}
-	return iid
-}
-
-// encode returns the IE value (without the length octet): the PDN type
-// value followed by the IPv4 address (IPv4), the IPv6 interface identifier
-// (IPv6), or both, IPv6 interface identifier first (IPv4v6).
-func (a PDNAddress) encode() []byte {
-	v4 := a.IPv4.To4()
-	if v4 == nil {
-		v4 = net.IP{0, 0, 0, 0}
-	}
-	switch a.PDNType {
-	case PDNTypeIPv6:
-		return append([]byte{PDNTypeIPv6}, ipv6InterfaceIdentifier(a.IPv6)...)
-	case PDNTypeIPv4v6:
-		out := append([]byte{PDNTypeIPv4v6}, ipv6InterfaceIdentifier(a.IPv6)...)
-		return append(out, v4...)
-	default:
-		return append([]byte{PDNTypeIPv4}, v4...)
-	}
-}
-
-// EncodeActivateDefaultEPSBearerContextRequest encodes an Activate Default
-// EPS Bearer Context Request (TS 24.301 §8.3.6) with a PDN Address of any
-// PDN type.
-func EncodeActivateDefaultEPSBearerContextRequest(pti uint8, apn string, ebi uint8, addr PDNAddress, qci uint8, apnAMBRUpBps uint32, apnAMBRDownBps uint32, esmCause uint8, pco []byte, optionalIEs ActivateDefaultBearerOptionalIEs) []byte {
 	if qci == 0 {
 		qci = 9
 	}
@@ -453,10 +399,14 @@ func EncodeActivateDefaultEPSBearerContextRequest(pti uint8, apn string, ebi uin
 	buf = append(buf, byte(len(apnEncoded)))
 	buf = append(buf, apnEncoded...)
 
-	// PDN Address (mandatory type-4 IE): Length(1B) + value.
-	pdnAddr := addr.encode()
-	buf = append(buf, byte(len(pdnAddr)))
-	buf = append(buf, pdnAddr...)
+	// PDN Address (mandatory type-4 IE): Length(1B) + PDNType(1B) + IP(4B for IPv4)
+	v4 := ueIPv4.To4()
+	if v4 == nil {
+		v4 = net.IP{0, 0, 0, 0}
+	}
+	buf = append(buf, 5)           // length = 1 (PDN type) + 4 (IPv4)
+	buf = append(buf, PDNTypeIPv4) // PDN type = IPv4
+	buf = append(buf, v4[0], v4[1], v4[2], v4[3])
 
 	// TS 24.301 table 8.3.6.1 requires optional IEs in this order.
 	if optionalIEs.TransactionIdentifier != nil {

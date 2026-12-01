@@ -104,27 +104,6 @@ var (
 		Help:      "Total GTPv2-C S11 messages, split by procedure and result.",
 	}, []string{"procedure", "result"})
 
-	// PGWHandoverSelectionTotal counts PGW selections for handover PDN
-	// connections (non-3GPP access → E-UTRAN) by result: subscribed_pgw,
-	// fallback_no_subscribed_pgw, rejected_no_subscribed_pgw.
-	PGWHandoverSelectionTotal = promauto.NewCounterVec(prometheus.CounterOpts{
-		Namespace: "mme",
-		Subsystem: "gateway",
-		Name:      "pgw_handover_selection_total",
-		Help:      "PGW selections for non-3GPP to E-UTRAN handover PDN connections, by result.",
-	}, []string{"result"})
-
-	// PGWSubscribedFallbackTotal counts attempts to select a PGW anew after
-	// a dynamically allocated HSS PGW failed the Create Session Request of
-	// an initial request, by result: retried, same_pgw, selection_failed,
-	// send_failed.
-	PGWSubscribedFallbackTotal = promauto.NewCounterVec(prometheus.CounterOpts{
-		Namespace: "mme",
-		Subsystem: "gateway",
-		Name:      "pgw_subscribed_fallback_total",
-		Help:      "Re-selections after a dynamic HSS PDN GW failed an initial Create Session Request, by result.",
-	}, []string{"result"})
-
 	// UE metrics
 	AttachedUEs = promauto.NewGauge(prometheus.GaugeOpts{
 		Namespace: "mme",
