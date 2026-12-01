@@ -177,3 +177,95 @@ func TestIMSModifyBearerTimeoutFallbackKeepsHandoverIndication(t *testing.T) {
 		})
 	}
 }
+
+// M2: with the ESM information transfer flag set the UE sends the APN later
+// in an ESM INFORMATION RESPONSE; the request type from the PDN CONNECTIVITY
+// REQUEST must survive that exchange so a handover still gets HI.
+func TestESMInformationTransferKeepsRequestType(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		requestType uint8
+		wantHI      bool
+	}{
+		{"initial request", esm.RequestTypeInitial, false},
+		{"handover", esm.RequestTypeHandover, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The ESM INFORMATION REQUEST goes out as protected NAS, so this
+			// UE needs an S1 binding and (null) NAS keys.
+			mock := &capturingCSRS11{}
+			srv := newTAUTestServer()
+			srv.s11 = mock
+			const remoteAddr = "10.0.0.24:36412"
+			ch := setupSendCapture(srv, remoteAddr)
+			ue := srv.ueManager.Allocate()
+			ue.Lock()
+			ue.IMSI = "311435300070599"
+			ue.APN = "internet"
+			ue.ENBGlobalID = remoteAddr
+			ue.ENBS1APID = 224
+			ue.KNASint = make([]byte, 16)
+			ue.KNASenc = make([]byte, 16)
+			ue.ECMState = emm.ECMConnected
+			ue.SubscriberAPNs = []string{"ims"}
+			ue.SubscriberAPNConfigs = map[string]uecontext.SubscriberAPNConfig{
+				"ims": {
+					ServiceSelection: "ims",
+					PDNType:          gtpv2.PDNTypeIPv4,
+					QCI:              5,
+					ARPPriority:      1,
+					APNAMBRUp:        100_000,
+					APNAMBRDown:      100_000,
+				},
+			}
+			ue.Unlock()
+
+			// PDN CONNECTIVITY REQUEST without APN, ESM information
+			// transfer flag (type-1 IE 0xD, value 1) set.
+			req := &nas.DecodeResult{Plain: []byte{
+				0x02, 0x01, esm.MsgPDNConnectivityRequest, 0x10 | tc.requestType,
+				0xD1,
+			}}
+			if err := srv.processESM(ue, req, zap.NewNop()); err != nil {
+				t.Fatalf("processESM PDN Connectivity Request: %v", err)
+			}
+			if len(mock.csrCalls) != 0 {
+				t.Fatalf("CSR sent before ESM Information Response")
+			}
+			select {
+			case <-ch:
+			default:
+				t.Fatal("ESM Information Request not sent")
+			}
+			ue.Lock()
+			pending := ue.PendingPDN
+			ue.Unlock()
+			if pending == nil || pending.State != "esm-information-pending" || pending.RequestType != tc.requestType {
+				t.Fatalf("PendingPDN got %+v, want esm-information-pending with request type %d", pending, tc.requestType)
+			}
+
+			resp := &nas.DecodeResult{Plain: []byte{
+				0x02, 0x01, esm.MsgESMInformationResponse,
+				0x28, 0x04, 0x03, 'i', 'm', 's',
+			}}
+			if err := srv.processESM(ue, resp, zap.NewNop()); err != nil {
+				t.Fatalf("processESM ESM Information Response: %v", err)
+			}
+			if len(mock.csrCalls) != 1 {
+				t.Fatalf("CSR calls got %d, want 1", len(mock.csrCalls))
+			}
+			if got := mock.csrCalls[0].HandoverIndication; got != tc.wantHI {
+				t.Fatalf("CSR HandoverIndication got %t, want %t", got, tc.wantHI)
+			}
+			if got := mock.csrCalls[0].APN; got != "ims" {
+				t.Fatalf("CSR APN got %q, want ims", got)
+			}
+			ue.Lock()
+			pending = ue.PendingPDN
+			ue.Unlock()
+			if pending == nil || pending.RequestType != tc.requestType {
+				t.Fatalf("PDN after ESM information transfer got %+v, want request type %d", pending, tc.requestType)
+			}
+		})
+	}
+}

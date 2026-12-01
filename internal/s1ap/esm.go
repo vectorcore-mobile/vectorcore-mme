@@ -271,6 +271,7 @@ func (s *Server) handlePDNConnectivityRequest(ue *uecontext.Context, req *esm.PD
 		ue.PendingPDN = &uecontext.PDNContext{
 			APN:                    requestedAPN,
 			ProcedureTransactionID: req.ProcedureTransactionID,
+			RequestType:            req.RequestType,
 			PDNType:                req.PDNType,
 			UEPCO:                  append([]byte(nil), req.PCO...),
 			State:                  "esm-information-pending",
@@ -290,6 +291,7 @@ func (s *Server) handlePDNConnectivityRequest(ue *uecontext.Context, req *esm.PD
 		log.Info("s1ap: ESM Information Request sent",
 			zap.Uint8("pti", req.ProcedureTransactionID),
 			zap.Uint8("requested_pdn_type", req.PDNType),
+			zap.Uint8("request_type", req.RequestType),
 			zap.String("pco_hex", hex.EncodeToString(req.PCO)))
 		return nil
 	}
@@ -568,11 +570,14 @@ func (s *Server) handleESMInformationResponse(ue *uecontext.Context, resp *esm.E
 			zap.String("apn", resp.APN))
 		return nil
 	}
+	// The ESM Information Response carries only APN and PCO; the request
+	// type stays the one from the PDN CONNECTIVITY REQUEST, so a handover is
+	// still a handover (TS 24.301 §6.5.1.2).
 	req := &esm.PDNConnectivityRequest{
 		EPSBearerID:            resp.EPSBearerID,
 		ProcedureTransactionID: resp.ProcedureTransactionID,
 		PDNType:                pending.PDNType,
-		RequestType:            1,
+		RequestType:            pending.RequestType,
 		APN:                    resp.APN,
 		PCO:                    append([]byte(nil), pending.UEPCO...),
 	}
