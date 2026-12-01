@@ -1173,6 +1173,7 @@ func (s *Server) sendIMSModifyBearerNow(ue *uecontext.Context, ebi uint8, trigge
 		ENBU_IP:               append(net.IP(nil), target.ENBU_IP...),
 		RATType:               gtpv2.RATTypeEUTRAN,
 		IncludeIndicationCRSI: true,
+		HandoverIndication:    handoverIndicationForRequestType(target.RequestType),
 		OmitRATType:           true,
 	}
 	apn := target.APN
@@ -1189,6 +1190,7 @@ func (s *Server) sendIMSModifyBearerNow(ue *uecontext.Context, ebi uint8, trigge
 		zap.String("sequence_number", "allocated-in-s11-client"),
 		zap.Uint32("enb_s1u_teid", mbr.ENBU_TEID),
 		zap.String("enb_s1u_ipv4", mbr.ENBU_IP.String()),
+		zap.Bool("handover_indication", mbr.HandoverIndication),
 		zap.String("trigger", trigger))
 	if err := s.s11.SendMBR(mmeUEID, mbr); err != nil {
 		log.Warn("s1ap: IMS SendMBR failed", zap.String("apn", apn), zap.Uint8("ebi", ebi), zap.Error(err))

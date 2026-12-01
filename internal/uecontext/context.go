@@ -530,6 +530,7 @@ type PDNContext struct {
 	APNOIReplacement        string
 	ProcedureTransactionID  uint8
 	DisconnectPTI           uint8
+	RequestType             uint8 // PDN CONNECTIVITY REQUEST request type (TS 24.301 §9.9.4.14); "handover" → HI on S11 CSR and MBR
 	PDNType                 uint8
 	RequestedPDNType        uint8
 	SubscribedPDNType       uint8

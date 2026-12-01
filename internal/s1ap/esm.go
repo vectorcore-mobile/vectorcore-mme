@@ -440,6 +440,7 @@ func (s *Server) handlePDNConnectivityRequest(ue *uecontext.Context, req *esm.PD
 		SelectedPGW:             append(net.IP(nil), pgwIP...),
 		PGWSelectionSource:      pgwSource,
 		ProcedureTransactionID:  req.ProcedureTransactionID,
+		RequestType:             req.RequestType,
 		PDNType:                 selectedPDNTypeForRequest(apnCfg.PDNTypePolicy, apnCfg.PDNType, req.PDNType),
 		RequestedPDNType:        req.PDNType,
 		SubscribedPDNType:       apnCfg.PDNType,
@@ -488,6 +489,13 @@ func (s *Server) handlePDNConnectivityRequest(ue *uecontext.Context, req *esm.PD
 		PreemptionVulnerability: apnCfg.PreemptionVulnerability,
 		UplinkAMBRKbps:          apnCfg.APNAMBRUp,
 		DownlinkAMBRKbps:        apnCfg.APNAMBRDown,
+		HandoverIndication:      handoverIndicationForRequestType(req.RequestType),
+	}
+	if csr.HandoverIndication {
+		log.Info("s1ap: PDN Connectivity Request is a handover from non-3GPP access; Create Session Request carries Handover Indication",
+			zap.String("apn", requestedAPN),
+			zap.Uint8("request_type", req.RequestType),
+			zap.String("pgw", net.IP(pgwIP).String()))
 	}
 	if err := s.s11.SendCSR(mmeID, csr); err != nil {
 		ue.Lock()
@@ -1113,4 +1121,14 @@ func pdnDisconnectInProgress(pdn *uecontext.PDNContext) bool {
 	default:
 		return false
 	}
+}
+
+// handoverIndicationForRequestType reports whether S11 Create Session and
+// Modify Bearer Requests for a PDN connection carry Handover Indication:
+// TS 23.401 §5.10.2 steps 2 and 13, TS 29.274 Tables 7.2.1-1 / 7.2.7-1 (HI
+// on S11 during a handover from non-3GPP IP access to E-UTRAN). Request
+// type 6 (handover of emergency bearer services) is not covered here: the
+// MME has no emergency configuration and rejects it separately.
+func handoverIndicationForRequestType(requestType uint8) bool {
+	return requestType == esm.RequestTypeHandover
 }

@@ -14,6 +14,15 @@ const (
 	PDNTypeNonIP  uint8 = 0x05
 )
 
+// Request type values (TS 24.301 §9.9.4.14, coded per TS 24.008 §10.5.6.17).
+// Value 3 is unused and treated as initial request.
+const (
+	RequestTypeInitial           uint8 = 0x01
+	RequestTypeHandover          uint8 = 0x02
+	RequestTypeEmergency         uint8 = 0x04
+	RequestTypeHandoverEmergency uint8 = 0x06
+)
+
 // PDNConnectivityRequest holds the decoded ESM PDN Connectivity Request.
 type PDNConnectivityRequest struct {
 	EPSBearerID            uint8
