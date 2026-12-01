@@ -41,7 +41,7 @@ func addGTPv2Seeds(f *testing.F) {
 		TEID:   0x99aabbcc,
 		SeqNum: 0x020305,
 		IEs: []IE{
-			EncodeIndicationCRSI(),
+			EncodeIndication(IndicationCRSI),
 			EncodeEBI(6, 0),
 		},
 	})

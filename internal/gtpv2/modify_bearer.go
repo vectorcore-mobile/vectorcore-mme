@@ -54,7 +54,7 @@ type ModifyBearerResponse struct {
 func (r *ModifyBearerRequest) Encode(seqNum uint32) []byte {
 	ies := make([]IE, 0, 3+len(r.bearers()))
 	if r.IncludeIndicationCRSI {
-		ies = append(ies, EncodeIndicationCRSI())
+		ies = append(ies, EncodeIndication(IndicationCRSI))
 	}
 	if !r.OmitRATType {
 		ies = append(ies, EncodeRATType(r.RATType))

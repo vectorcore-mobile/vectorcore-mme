@@ -37,6 +37,13 @@ type CreateSessionRequest struct {
 	// the existing UE context instead of treating the request as a new UE.
 	SGWC_TEID uint32
 
+	// HandoverIndication sets HI in the Indication IE. TS 29.274 Table
+	// 7.2.1-1: set on S11 during a handover from trusted or untrusted
+	// non-3GPP IP access to E-UTRAN (PDN CONNECTIVITY REQUEST type
+	// "handover", TS 23.401 §5.3.2.1 step 12 / §5.10.2 step 2). With HI the
+	// PGW keeps the UE's address from the non-3GPP access.
+	HandoverIndication bool
+
 	// Recovery is the MME's Restart Counter. TS 29.274 Table 7.2.1-1: it is
 	// included when contacting the S-GW for the first time; nil omits it.
 	Recovery *uint8
@@ -58,6 +65,11 @@ func (r *CreateSessionRequest) Encode(seqNum uint32) []byte {
 		EncodeMSISDN(r.MSISDN),
 		EncodeRATType(r.RATType),
 		EncodeServingNetwork(r.ServingNetwork),
+	}
+	if flags := r.indicationFlags(); flags != 0 {
+		ies = append(ies, EncodeIndication(flags))
+	}
+	ies = append(ies,
 		EncodeFTEID(IFTypeS11MME, r.LocalS11TEID, r.LocalS11IP, FTEIDInstanceSender),
 		EncodeFTEID(IFTypeS5S8PGWC, 0, r.PGWIP, 1), // PGW S5/S8 Address for Control Plane or PMIP
 		EncodeULI(r.ULIPLMN, r.ULITAC, r.ULIECI),   // User Location Information (TAI + ECGI)
@@ -68,7 +80,7 @@ func (r *CreateSessionRequest) Encode(seqNum uint32) []byte {
 		EncodeAMBR(r.UplinkAMBRKbps, r.DownlinkAMBRKbps),
 		EncodeSelectionMode(SelectionModeMS),
 		bearerCtx,
-	}
+	)
 	if len(r.PCO) > 0 {
 		ies = append(ies, EncodePCO(r.PCO))
 	}
@@ -83,6 +95,14 @@ func (r *CreateSessionRequest) Encode(seqNum uint32) []byte {
 		IEs:    ies,
 	}
 	return Encode(msg)
+}
+
+func (r *CreateSessionRequest) indicationFlags() IndicationFlags {
+	var f IndicationFlags
+	if r.HandoverIndication {
+		f |= IndicationHI
+	}
+	return f
 }
 
 // CreateSessionResponse holds the decoded fields from a GTPv2-C Create Session Response.

@@ -86,16 +86,41 @@ func EncodeRATType(rat uint8) IE {
 	return IE{Type: IETypeRATType, Instance: 0, Value: []byte{rat}}
 }
 
-// EncodeIndicationCRSI encodes an Indication IE with only CRSI set.
-// This matches the reference piggybacked Modify Bearer Request used on the IMS path.
-func EncodeIndicationCRSI() IE {
-	return IE{Type: IETypeIndication, Instance: 0, Value: []byte{0x00, 0x10, 0, 0, 0, 0, 0, 0}}
+// IndicationFlags is a set of Indication IE flags (TS 29.274 §8.12,
+// Figure 8.12-1). A message carries at most one Indication IE, so every flag
+// that applies to it must be combined into one set and encoded once.
+//
+// Each flag is the bit's mask shifted into the byte of its value octet:
+// octet 5 (the first value octet) is the most significant byte.
+type IndicationFlags uint64
+
+// indicationValueLen is the encoded value length. Eight octets (octets 5-12)
+// match the Indication IEs the MME has always sent on S11 (reference Cisco
+// captures); unknown trailing flags are zero.
+const indicationValueLen = 8
+
+func indicationFlag(octet int, mask byte) IndicationFlags {
+	return IndicationFlags(mask) << (8 * (indicationValueLen - 1 - (octet - 5)))
 }
 
-// EncodeIndicationOI encodes an Indication IE with only OI set.
-// This matches the Cisco MME Delete Session Request shape captured on S11.
-func EncodeIndicationOI() IE {
-	return IE{Type: IETypeIndication, Instance: 0, Value: []byte{0x08, 0x00, 0, 0, 0, 0, 0, 0}}
+var (
+	// Octet 5.
+	IndicationDAF = indicationFlag(5, 0x80) // Dual Address Bearer Flag
+	IndicationHI  = indicationFlag(5, 0x20) // Handover Indication
+	IndicationOI  = indicationFlag(5, 0x08) // Operation Indication
+	// Octet 6.
+	IndicationCRSI = indicationFlag(6, 0x10) // Change Reporting Support Indication
+)
+
+// Has reports whether every flag in want is set.
+func (f IndicationFlags) Has(want IndicationFlags) bool { return f&want == want }
+
+// EncodeIndication encodes one Indication IE carrying all flags in f.
+// Callers omit the IE when f is zero.
+func EncodeIndication(f IndicationFlags) IE {
+	val := make([]byte, indicationValueLen)
+	binary.BigEndian.PutUint64(val, uint64(f))
+	return IE{Type: IETypeIndication, Instance: 0, Value: val}
 }
 
 // EncodeServingNetwork encodes the Serving Network IE (3-byte PLMN BCD: MCC+MNC TS 24.008 §10.5.1.13).

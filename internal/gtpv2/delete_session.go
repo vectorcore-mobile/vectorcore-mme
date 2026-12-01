@@ -31,7 +31,7 @@ func (r *DeleteSessionRequest) Encode(seqNum uint32) []byte {
 		ies = append(ies, EncodeULI(r.ULIPLMN, r.ULITAC, r.ULIECI))
 	}
 	if r.IncludeIndicationOI {
-		ies = append(ies, EncodeIndicationOI())
+		ies = append(ies, EncodeIndication(IndicationOI))
 	}
 	if r.LocalS11TEID != 0 && r.LocalS11IP != nil {
 		ies = append(ies, EncodeFTEID(IFTypeS11MME, r.LocalS11TEID, r.LocalS11IP, FTEIDInstanceSender))
