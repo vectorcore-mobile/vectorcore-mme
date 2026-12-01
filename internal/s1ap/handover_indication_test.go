@@ -3,6 +3,7 @@ package s1ap
 import (
 	"net"
 	"testing"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -413,5 +414,128 @@ func TestAttachModifyBearerHandoverIndication(t *testing.T) {
 				t.Fatal("attach MBR lost CRSI")
 			}
 		})
+	}
+}
+
+// M5b, TS 24.301 §6.5.1.6 e): the MME has no emergency configuration, so a
+// standalone PDN CONNECTIVITY REQUEST for handover of emergency bearer
+// services is rejected with #54 and no Create Session Request is sent.
+func TestStandalonePDNConnectivityRejectsHandoverOfEmergencyBearerServices(t *testing.T) {
+	mock := &capturingCSRS11{}
+	srv := newTAUTestServer()
+	srv.s11 = mock
+	const remoteAddr = "10.0.0.25:36412"
+	ch := setupSendCapture(srv, remoteAddr)
+	ue := srv.ueManager.Allocate()
+	ue.Lock()
+	ue.IMSI = "311435300070599"
+	ue.ENBGlobalID = remoteAddr
+	ue.ENBS1APID = 225
+	ue.KNASint = make([]byte, 16)
+	ue.KNASenc = make([]byte, 16)
+	ue.ECMState = emm.ECMConnected
+	ue.SubscriberAPNs = []string{"ims"}
+	ue.SubscriberAPNConfigs = map[string]uecontext.SubscriberAPNConfig{
+		"ims": {ServiceSelection: "ims", PDNType: gtpv2.PDNTypeIPv4, QCI: 5, ARPPriority: 1},
+	}
+	ue.Unlock()
+
+	result := &nas.DecodeResult{Plain: []byte{
+		0x02, 0x07, esm.MsgPDNConnectivityRequest, 0x10 | esm.RequestTypeHandoverEmergency,
+	}}
+	if err := srv.processESM(ue, result, zap.NewNop()); err != nil {
+		t.Fatalf("processESM: %v", err)
+	}
+	if len(mock.csrCalls) != 0 {
+		t.Fatalf("CSR calls got %d, want 0", len(mock.csrCalls))
+	}
+	var raw []byte
+	select {
+	case raw = <-ch:
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("no PDN Connectivity Reject sent")
+	}
+	plain := decodeDownlinkNASFromRawPDU(t, raw)[6:]
+	if got, want := plain[1], uint8(0x07); got != want {
+		t.Fatalf("reject PTI got %#x, want %#x", got, want)
+	}
+	if got, want := plain[2], esm.MsgPDNConnectivityReject; got != want {
+		t.Fatalf("reject msg type got %#x, want %#x", got, want)
+	}
+	if got, want := plain[3], uint8(54); got != want {
+		t.Fatalf("ESM cause got %d, want 54", got)
+	}
+	ue.Lock()
+	defer ue.Unlock()
+	if ue.PendingPDN != nil || len(ue.EBIReservations) != 0 {
+		t.Fatalf("reject left state: PendingPDN=%+v reservations=%v", ue.PendingPDN, ue.EBIReservations)
+	}
+}
+
+// M5b, TS 24.301 §5.5.1.2.5 + §6.5.1.6 e): on attach the same case is ATTACH
+// REJECT #19 "ESM failure" carrying PDN CONNECTIVITY REJECT #54.
+func TestAttachRejectsHandoverOfEmergencyBearerServices(t *testing.T) {
+	mock := &capturingCSRS11{}
+	srv := newTestServer(mock)
+	const remoteAddr = "10.0.0.32:36412"
+	ch := registerTestENBWithChan(srv, remoteAddr)
+	ue := allocateTestUE(srv, remoteAddr, 0, false)
+	ue.Lock()
+	ue.AttachStep = uecontext.AttachStepWaitingULA
+	ue.PDNRequestPTI = 3
+	ue.PDNRequestType = esm.RequestTypeHandoverEmergency
+	mmeUEID := ue.MMEUES1APID
+	ue.Unlock()
+
+	profile := &gateway.SubscriberProfile{
+		DefaultContextID: 1,
+		APNs: map[string]gateway.APNConfiguration{
+			"internet": {
+				ContextIdentifier: 1,
+				ServiceSelection:  "internet",
+				PDNType:           gtpv2.PDNTypeIPv4,
+				QCI:               9,
+				ARPPriority:       8,
+				APNAMBRDown:       512,
+				APNAMBRUp:         384,
+			},
+		},
+		UEAMBRDown: 256,
+		UEAMBRUp:   1024,
+	}
+	srv.HandleULAResultWithSubscriberProfile(mmeUEID, "15551234567", profile, nil)
+
+	if len(mock.csrCalls) != 0 {
+		t.Fatalf("CSR calls got %d, want 0", len(mock.csrCalls))
+	}
+	var raw []byte
+	select {
+	case raw = <-ch:
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("no Attach Reject sent")
+	}
+	gotNAS := decodeDownlinkNASFromRawPDU(t, raw)
+	if got, want := gotNAS[1], uint8(emm.MsgAttachReject); got != want {
+		t.Fatalf("NAS msg type got %#x, want %#x", got, want)
+	}
+	if got, want := gotNAS[2], uint8(19); got != want {
+		t.Fatalf("EMM cause got %d, want 19 (ESM failure)", got)
+	}
+	if got, want := gotNAS[3], uint8(0x78); got != want {
+		t.Fatalf("ESM message container IEI got %#x, want %#x", got, want)
+	}
+	esmLen := int(gotNAS[4])<<8 | int(gotNAS[5])
+	esmContainer := gotNAS[6 : 6+esmLen]
+	if got, want := esmContainer[1], uint8(3); got != want {
+		t.Fatalf("PDN Connectivity Reject PTI got %d, want 3", got)
+	}
+	if got, want := esmContainer[2], esm.MsgPDNConnectivityReject; got != want {
+		t.Fatalf("ESM message type got %#x, want %#x", got, want)
+	}
+	if got, want := esmContainer[3], uint8(54); got != want {
+		t.Fatalf("ESM cause got %d, want 54", got)
+	}
+	if _, ok := srv.ueManager.GetByMMEID(mmeUEID); ok {
+		t.Fatal("UE still present after attach reject")
 	}
 }

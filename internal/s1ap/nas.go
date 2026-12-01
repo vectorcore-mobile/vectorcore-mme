@@ -363,6 +363,22 @@ func (s *Server) HandleULAResultWithSubscriberProfile(mmeUEID uint32, msisdn str
 		s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
 		return
 	}
+	if rejectHandoverOfEmergencyBearerServices(ue.PDNRequestType) {
+		pti := ue.PDNRequestPTI
+		enbAddr := ue.ENBGlobalID
+		enbUEID := ue.ENBS1APID
+		ue.Unlock()
+		log.Warn("s1ap: rejecting attach for handover of emergency bearer services: no emergency P-GW configured",
+			zap.String("imsi", imsi))
+		metrics.NASProceduresTotal.WithLabelValues("Attach", "handover_emergency_no_pgw").Inc()
+		// TS 24.301 §5.5.1.2.5: the ESM procedure failed, so ATTACH REJECT
+		// #19 "ESM failure" carries the PDN CONNECTIVITY REJECT (#54).
+		esmReject := esm.EncodePDNConnectivityReject(pti, esm.ESMCausePDNConnectionDoesNotExist)
+		rejectPDU := emm.EncodeAttachRejectWithESMContainer(emm.CauseESMFailure, esmReject)
+		s.sendDownlinkNASTransport(enbAddr, mmeID, enbUEID, rejectPDU)
+		s.releaseRejectedUE(ue, ies.CauseNASNormalRelease)
+		return
+	}
 	if ue.LTEAccessRestricted() {
 		enbAddr := ue.ENBGlobalID
 		enbUEID := ue.ENBS1APID

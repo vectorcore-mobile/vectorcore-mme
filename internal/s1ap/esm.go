@@ -257,6 +257,12 @@ func (s *Server) handleESMStatus(ue *uecontext.Context, result *nas.DecodeResult
 }
 
 func (s *Server) handlePDNConnectivityRequest(ue *uecontext.Context, req *esm.PDNConnectivityRequest, log *zap.Logger) error {
+	if rejectHandoverOfEmergencyBearerServices(req.RequestType) {
+		log.Warn("s1ap: rejecting PDN Connectivity Request for handover of emergency bearer services: no emergency P-GW configured",
+			zap.Uint8("request_type", req.RequestType),
+			zap.Uint8("pti", req.ProcedureTransactionID))
+		return s.sendESMReject(ue, req.ProcedureTransactionID, esm.ESMCausePDNConnectionDoesNotExist, log)
+	}
 	requestedAPN := req.APN
 	ue.Lock()
 	if req.ESMInformationRequired {
@@ -1136,4 +1142,15 @@ func pdnDisconnectInProgress(pdn *uecontext.PDNContext) bool {
 // MME has no emergency configuration and rejects it separately.
 func handoverIndicationForRequestType(requestType uint8) bool {
 	return requestType == esm.RequestTypeHandover
+}
+
+// rejectHandoverOfEmergencyBearerServices reports whether a PDN CONNECTIVITY
+// REQUEST must be rejected with ESM cause #54 "PDN connection does not
+// exist". TS 24.301 §6.5.1.6 e): for request type "handover of emergency
+// bearer services" the MME rejects when it has no information about a P-GW
+// providing emergency bearer services or no P-GW address in its emergency
+// configuration data. This MME has no emergency configuration (TS 23.401
+// §4.3.12.4) and the HSS stores no emergency P-GW, so it always rejects.
+func rejectHandoverOfEmergencyBearerServices(requestType uint8) bool {
+	return requestType == esm.RequestTypeHandoverEmergency
 }
