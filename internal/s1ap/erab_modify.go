@@ -375,7 +375,13 @@ func (s *Server) completeDedicatedUpdateBearerERABModify(ue *uecontext.Context, 
 			bearer.ERABFailed = true
 			bearer.ERABEstablished = false
 		}
+		log.Warn("s1ap: eNB did not modify the E-RAB, Update Bearer rejected",
+			zap.String("imsi", ue.IMSI),
+			zap.Uint32("mme_ue_id", ue.MMEUES1APID),
+			zap.String("transaction_id", tx.ID),
+			zap.Uint8("ebi", failure.EBI),
+			zap.String("cause_group", ies.CauseGroupName(ies.CauseGroup(failure.CauseGroup))),
+			zap.Uint32("cause", failure.Cause))
 	}
 	s.maybeCompleteUpdateBearerLocked(ue, txKey, tx)
-	_ = log
 }

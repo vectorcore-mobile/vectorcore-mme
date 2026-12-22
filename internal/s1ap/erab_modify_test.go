@@ -1,6 +1,7 @@
 package s1ap
 
 import (
+	"bytes"
 	"net"
 	"testing"
 	"time"
@@ -57,15 +58,15 @@ func TestHandleUpdateBearerRequestConnectedSendsERABModify(t *testing.T) {
 		}},
 	})
 
-	first := readCapturedPDU(t, ch)
-	if first.ProcedureCode != pdu.ProcDownlinkNASTransport {
-		t.Fatalf("first procedure got %d, want DownlinkNASTransport", first.ProcedureCode)
+	// TS 23.401 §5.4.2.1 step 4: the NAS message goes in the E-RAB MODIFY
+	// REQUEST and nowhere else.
+	msg := readCapturedPDU(t, ch)
+	if msg.ProcedureCode != pdu.ProcERABModify {
+		t.Fatalf("procedure got %d, want E-RABModify", msg.ProcedureCode)
 	}
-	second := readCapturedPDU(t, ch)
-	if second.ProcedureCode != pdu.ProcERABModify {
-		t.Fatalf("second procedure got %d, want E-RABModify", second.ProcedureCode)
-	}
-	ieList, err := decodeProcedureIEsCompat(second.Value)
+	modifyNASCount(t, msg, 9)
+	assertNoCapturedPDU(t, ch)
+	ieList, err := decodeProcedureIEsCompat(msg.Value)
 	if err != nil {
 		t.Fatalf("decode E-RAB Modify IE list: %v", err)
 	}
@@ -127,7 +128,6 @@ func TestUpdateBearerWaitsForNASAndERABModifyResponse(t *testing.T) {
 			TFT:       []byte{0x05, 0xa4, 0x20, 0x21, 0x12, 0x13},
 		}},
 	})
-	_ = readCapturedPDU(t, ch)
 	_ = readCapturedPDU(t, ch)
 
 	srv.handleDedicatedBearerNASResponse(ue, &esm.BearerProcedureResponse{
@@ -687,7 +687,6 @@ func TestUpdateBearerTimeoutClearsPendingStateAndIgnoresLateModifyResponse(t *te
 	}
 	srv.HandleUpdateBearerRequest("10.90.250.59:2123", req)
 	_ = readCapturedPDU(t, ch)
-	_ = readCapturedPDU(t, ch)
 
 	key := bearerTxKey("10.90.250.59:2123", gtpv2.MsgUpdateBearerRequest, req.TEID, req.SeqNum)
 	srv.onUpdateBearerTimeout(ue, key)
@@ -833,5 +832,104 @@ func assertNoCapturedPDU(t *testing.T, ch <-chan []byte) {
 	case <-ch:
 		t.Fatal("unexpected additional S1AP PDU")
 	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// modifyNASCount finds the Modify EPS Bearer Context Request for ebi in msg
+// (null ciphering) and returns the NAS sequence number before it.
+func modifyNASCount(t *testing.T, msg *pdu.PDU, ebi uint8) uint8 {
+	t.Helper()
+	header := []byte{ebi<<4 | esm.PDEPSSessionMgmt, 0, esm.MsgModifyEPSBearerContextRequest}
+	i := bytes.Index(msg.Value, header)
+	if i < 1 || bytes.Count(msg.Value, header) != 1 {
+		t.Fatalf("no single Modify EPS Bearer Context Request for EBI %d in %x", ebi, msg.Value)
+	}
+	return msg.Value[i-1]
+}
+
+func updateTestUE(srv *Server, addr string, bearers ...uint8) *uecontext.Context {
+	ue := srv.ueManager.Allocate()
+	ue.Lock()
+	defer ue.Unlock()
+	ue.IMSI = "001010000000001"
+	ue.EMMState = emm.StateRegistered
+	ue.ECMState = emm.ECMConnected
+	ue.S1BindingState = uecontext.S1BindingActive
+	ue.ENBGlobalID = addr
+	ue.ENBS1APID = 70
+	ue.LocalS11TEID = 0x21
+	for _, ebi := range bearers {
+		ue.DedicatedBearers[ebi] = &uecontext.DedicatedBearerContext{
+			AssignedEBI: ebi, LinkedEBI: 6, QCI: 1, ARP: 14,
+			BearerQoS: []byte{0x38, 0x01, 0, 0, 0, 0, 128, 0, 0, 0, 0, 128, 0, 0, 0, 0, 128, 0, 0, 0, 0, 128},
+			TFT:       []byte{0x21}, NASAccepted: true, ERABEstablished: true, State: "active",
+		}
+	}
+	return ue
+}
+
+// voice256 is the QoS of a voice bearer that carries two calls.
+var voice256 = []byte{0x38, 0x01, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0}
+
+// A second call on a voice bearer, refused by the eNB (Nokia, lab capture
+// 2026-12-22: E-RAB Failed to Modify List, EBI 8, radioNetwork unspecified).
+// The UE must not have got the TFT, and the bearer stays as it was.
+func TestUpdateBearerRefusedByENB(t *testing.T) {
+	mock := &bearerResponderMock{}
+	srv := newTestServer(mock)
+	const addr = "10.0.0.31:36412"
+	ch := setupSendCapture(srv, addr)
+	ue := updateTestUE(srv, addr, 8)
+
+	srv.HandleUpdateBearerRequest("10.90.250.59:2123", &gtpv2.UpdateBearerRequest{
+		TEID: 0x21, SeqNum: 0x300,
+		Bearers: []gtpv2.UpdateBearerBearer{{EBI: 8, QCI: 1, ARP: 14, BearerQoS: voice256, TFT: []byte{0x61, 0x99}}},
+	})
+	if msg := readCapturedPDU(t, ch); msg.ProcedureCode != pdu.ProcERABModify {
+		t.Fatalf("procedure got %d, want E-RABModify", msg.ProcedureCode)
+	}
+	assertNoCapturedPDU(t, ch)
+
+	srv.handleMessage(addr, pdu.BuildSuccessfulOutcome(pdu.ProcERABModify, aper.CriticalityReject, []pdu.ProtocolIE{
+		{ID: pdu.IEMMEUES1APID, Criticality: aper.CriticalityIgnore, Value: ies.EncodeMMEUEApID(ue.MMEUES1APID)},
+		{ID: pdu.IEENBS1APID, Criticality: aper.CriticalityIgnore, Value: ies.EncodeENBUEApID(70)},
+		{ID: pdu.IEERABFailedToModifyList, Criticality: aper.CriticalityIgnore, Value: []byte{0x00, 0x00, 0x23, 0x40, 0x03, 0x10, 0x00, 0x00}},
+	}))
+	waitForUpdateResponseCount(t, mock, 1)
+	if got := mock.updateResponseAt(0).Cause; got != gtpv2.CauseRequestRejected {
+		t.Errorf("update response cause got %d, want %d", got, gtpv2.CauseRequestRejected)
+	}
+	ue.Lock()
+	defer ue.Unlock()
+	if b := ue.DedicatedBearers[8]; !bytes.Equal(b.TFT, []byte{0x21}) || !b.ERABEstablished {
+		t.Errorf("bearer changed by a refused update: %+v", b)
+	}
+	if len(ue.PendingBearerTransactions)+len(ue.PendingERABProcedures) != 0 {
+		t.Error("the update is still pending")
+	}
+}
+
+// One bearer with new QoS, one with a new TFT only: each NAS message goes once,
+// and the NAS COUNT rises in the order they are sent.
+func TestUpdateBearerMixedNASOrder(t *testing.T) {
+	srv := newTestServer(&bearerResponderMock{})
+	const addr = "10.0.0.32:36412"
+	ch := setupSendCapture(srv, addr)
+	updateTestUE(srv, addr, 8, 9)
+
+	srv.HandleUpdateBearerRequest("10.90.250.59:2123", &gtpv2.UpdateBearerRequest{
+		TEID: 0x21, SeqNum: 0x301,
+		Bearers: []gtpv2.UpdateBearerBearer{
+			{EBI: 8, QCI: 1, ARP: 14, BearerQoS: voice256, TFT: []byte{0x61, 0x99}},
+			{EBI: 9, TFT: []byte{0x61, 0x98}},
+		},
+	})
+	first, second := readCapturedPDU(t, ch), readCapturedPDU(t, ch)
+	assertNoCapturedPDU(t, ch)
+	if first.ProcedureCode != pdu.ProcDownlinkNASTransport || second.ProcedureCode != pdu.ProcERABModify {
+		t.Fatalf("procedures got %d, %d", first.ProcedureCode, second.ProcedureCode)
+	}
+	if a, b := modifyNASCount(t, first, 9), modifyNASCount(t, second, 8); b != a+1 {
+		t.Errorf("NAS sequence numbers got %d then %d", a, b)
 	}
 }
