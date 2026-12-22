@@ -539,7 +539,11 @@ func (s *Server) HandleUpdateBearerRequest(peer string, req *gtpv2.UpdateBearerR
 		CreatedAt:   time.Now(),
 	}
 	mmeID := ue.MMEUES1APID
-	var nasToSend [][]byte
+	// A bearer whose E-RAB changes gets its NAS message in the E-RAB MODIFY
+	// REQUEST only (TS 23.401 §5.4.2.1 step 4): the eNB passes it to the UE when
+	// it modifies the radio bearer, and not if that fails (TS 36.413 §8.2.2.2).
+	// Sent on its own as well, the UE would use a TFT of a failed update.
+	var nasToSend [][]byte // NAS alone, no E-RAB change
 	var erabItems []ERABModifyItem
 	erabModifyPossible := hasActiveS1BindingLocked(ue)
 	for _, b := range req.Bearers {
@@ -564,15 +568,9 @@ func (s *Server) HandleUpdateBearerRequest(peer string, req *gtpv2.UpdateBearerR
 		tx.EBIs = append(tx.EBIs, b.EBI)
 		apnAMBRUpBps, apnAMBRDownBps := updateBearerAPNAMBRBps(req, b)
 		plain := esm.EncodeModifyEPSBearerContextRequestWithAPNAMBR(b.EBI, 0, next.QCI, b.BearerQoS, b.TFT, apnAMBRUpBps, apnAMBRDownBps, b.PCO)
-		protected, _, err := protectNASLocked(ue, plain)
-		if err != nil {
-			ue.Unlock()
-			s.sendUpdateBearerResponse(peer, req.TEID, req.SeqNum, gtpv2.CauseRequestDenied, req.Bearers)
-			return
-		}
-		ue.DLNASCount.Increment()
-		nasToSend = append(nasToSend, protected)
-		if erabModifyRequired {
+		if !erabModifyRequired {
+			nasToSend = append(nasToSend, plain)
+		} else {
 			erabItems = append(erabItems, ERABModifyItem{
 				EBI:                     b.EBI,
 				QCI:                     next.QCI,
@@ -580,7 +578,7 @@ func (s *Server) HandleUpdateBearerRequest(peer string, req *gtpv2.UpdateBearerR
 				PreemptionCapability:    preemptionCapability(next.ARP),
 				PreemptionVulnerability: preemptionVulnerability(next.ARP),
 				BearerQoS:               append([]byte(nil), next.BearerQoS...),
-				NASPDU:                  protected,
+				NASPDU:                  plain,
 			})
 		}
 		fields := []zap.Field{
@@ -589,6 +587,7 @@ func (s *Server) HandleUpdateBearerRequest(peer string, req *gtpv2.UpdateBearerR
 			zap.Uint32("sequence_number", req.SeqNum),
 			zap.Uint8("assigned_ebi", b.EBI),
 			zap.Uint8("qci", next.QCI),
+			zap.Bool("in_erab_modify", erabModifyRequired),
 			zap.String("tft_hex", hex.EncodeToString(b.TFT)),
 		}
 		fields = append(fields, dedicatedBearerQoSLogFields(b.BearerQoS, next.QCI)...)
@@ -597,6 +596,32 @@ func (s *Server) HandleUpdateBearerRequest(peer string, req *gtpv2.UpdateBearerR
 	if len(tx.Bearers) == 0 {
 		ue.Unlock()
 		s.sendUpdateBearerResponse(peer, req.TEID, req.SeqNum, gtpv2.CauseContextNotFound, req.Bearers)
+		return
+	}
+	// Protected in the order they are sent, so that the NAS COUNT rises.
+	protect := func(msg *[]byte) error {
+		protected, _, err := protectNASLocked(ue, *msg)
+		if err != nil {
+			return err
+		}
+		ue.DLNASCount.Increment()
+		*msg = protected
+		return nil
+	}
+	var protectErr error
+	for i := range nasToSend {
+		if protectErr == nil {
+			protectErr = protect(&nasToSend[i])
+		}
+	}
+	for i := range erabItems {
+		if protectErr == nil {
+			protectErr = protect(&erabItems[i].NASPDU)
+		}
+	}
+	if protectErr != nil {
+		ue.Unlock()
+		s.sendUpdateBearerResponse(peer, req.TEID, req.SeqNum, gtpv2.CauseRequestDenied, req.Bearers)
 		return
 	}
 	ue.PendingBearerTransactions[key] = tx
