@@ -324,7 +324,10 @@ func (s *Server) handleServiceRequest(
 			zap.Uint64("new_binding_generation", newBindingGeneration))
 		s.sendUEContextReleaseCommand(oldENBAddr, realMmeUEID, oldENBUEID)
 		s.scheduleObsoleteS1BindingCleanup(realUE, oldBindingGeneration)
-		releasePending = false
+		// The new connection reuses the MME UE S1AP ID, so on the same eNB the
+		// old one has to be gone first; see resumeReleasePendingLocked.
+		releasePending = oldENBAddr == enbAddr
+		releaseENBID = oldENBUEID
 	}
 
 	// Remove the temporary UE — its only purpose was to carry the S1AP IDs.
@@ -576,8 +579,10 @@ func (s *Server) resumeIdleUEFromInitialUE(
 		realUE.S1ReleaseENBID = 0
 		realUE.S1ReleaseENBAddr = ""
 		realUE.S1ReleaseGeneration = 0
-		releasePending = false
-		releaseENBID = 0
+		// The new connection reuses the MME UE S1AP ID, so on the same eNB the
+		// old one has to be gone first; see resumeReleasePendingLocked.
+		releasePending = oldENBAddr == enbAddr
+		releaseENBID = oldENBUEID
 	}
 	if tai != nil {
 		realUE.TAI = emmTAIFromS1AP(tai)
@@ -1099,6 +1104,17 @@ func serviceRequestMBRGroupsLocked(ue *uecontext.Context) []serviceRequestMBRGro
 	return out
 }
 
+// resumeReleasePendingLocked reports whether an Initial Context Setup has to
+// wait for a UE Context Release Complete: of the UE's own binding, or of a
+// superseded one on the same eNB. TS 36.413 10.6: an eNB that gets the MME UE
+// S1AP ID of a connection it still has in the first returned message of another
+// one answers with an Error Indication, and both are released locally.
+func resumeReleasePendingLocked(ue *uecontext.Context) bool {
+	return ue.S1ReleasePending || ue.FindObsoleteS1Release(func(rel *uecontext.ObsoleteS1BindingRelease) bool {
+		return rel.ENBAddr == ue.ENBGlobalID
+	}) != nil
+}
+
 func (s *Server) sendResumeICSWhenReleaseClears(
 	ue *uecontext.Context,
 	releasePending bool,
@@ -1122,7 +1138,7 @@ func (s *Server) sendResumeICSWhenReleaseClears(
 		defer ticker.Stop()
 		for {
 			ue.Lock()
-			stillPending := ue.S1ReleasePending
+			stillPending := resumeReleasePendingLocked(ue)
 			attachStep := ue.AttachStep
 			currentGeneration := ue.S1BindingGeneration
 			ue.Unlock()
