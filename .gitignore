@@ -1,6 +1,9 @@
 # Compiled binaries
 bin/
 
+# npm packages; `make ui` installs them from web/package-lock.json
+node_modules/
+
 # Go build/test artifacts
 *.test
 *.prof
