@@ -670,17 +670,24 @@ func decodeICSResponseERABSetupItem(itemBytes []byte) (*icsResponseERABSetup, er
 // handleInitialContextSetupFailure handles an unsuccessful Initial Context Setup.
 func (s *Server) handleInitialContextSetupFailure(remoteAddr string, p *pdu.PDU, ieList []pdu.ProtocolIE) {
 	var mmeUEID uint32
+	fields := []zap.Field{zap.String("remote", remoteAddr)}
 
 	for _, ie := range ieList {
-		if ie.ID == pdu.IEMMEUES1APID {
+		switch ie.ID {
+		case pdu.IEMMEUES1APID:
 			id, _ := ies.DecodeMMEUEApID(ie.Value)
 			mmeUEID = id
+		case pdu.IECause:
+			if group, cause, err := ies.DecodeCause(ie.Value); err == nil {
+				fields = append(fields,
+					zap.String("cause_group_name", ies.CauseGroupName(group)),
+					zap.Uint8("cause", cause),
+					zap.String("cause_name", ies.CauseName(group, cause)))
+			}
 		}
 	}
 
-	s.log.Warn("s1ap: Initial Context Setup Failure",
-		zap.String("remote", remoteAddr),
-		zap.Uint32("mme_ue_id", mmeUEID))
+	s.log.Warn("s1ap: Initial Context Setup Failure", append(fields, zap.Uint32("mme_ue_id", mmeUEID))...)
 
 	ue, ok := s.ueManager.GetByMMEID(mmeUEID)
 	if !ok {
