@@ -757,8 +757,44 @@ func (s *Server) handleErrorIndication(remoteAddr string, p *pdu.PDU, ieList []p
 	if causePresent && causeGroup == ies.CauseGroupProtocol && cause == ies.CauseProtocolTransferSyntaxError {
 		s.failDDNPagingForSyntaxError(remoteAddr)
 	}
+	if causePresent && causeGroup == ies.CauseGroupRadioNetwork && isUnknownS1APIDCause(cause) &&
+		s.retireObsoleteS1BindingOnErrorIndication(remoteAddr, mmeUEID, enbUEID) {
+		metrics.S1APMessagesTotal.WithLabelValues("ErrorIndication", "inbound", "ok").Inc()
+		return
+	}
 	s.rollbackResumeICSOnErrorIndication(remoteAddr, mmeUEID, enbUEID)
 	metrics.S1APMessagesTotal.WithLabelValues("ErrorIndication", "inbound", "ok").Inc()
+}
+
+func isUnknownS1APIDCause(cause uint8) bool {
+	switch cause {
+	case ies.CauseRadioNetworkUnknownMMEUES1APID, ies.CauseRadioNetworkUnknownENBUES1APID, ies.CauseRadioNetworkUnknownPairUES1APID:
+		return true
+	}
+	return false
+}
+
+// retireObsoleteS1BindingOnErrorIndication handles an eNB that no longer knows
+// the superseded connection it was told to release. TS 36.413 10.6: that
+// connection is then released locally, so there is no Release Complete to wait
+// for. The UE's current connection has another eNB UE S1AP ID and goes on.
+func (s *Server) retireObsoleteS1BindingOnErrorIndication(remoteAddr string, mmeUEID, enbUEID uint32) bool {
+	ue, ok := s.ueManager.GetByMMEID(mmeUEID)
+	if !ok {
+		return false
+	}
+	ue.Lock()
+	old := ue.TakeObsoleteS1Release(func(rel *uecontext.ObsoleteS1BindingRelease) bool {
+		return rel.ENBAddr == remoteAddr && rel.ENBS1APID == enbUEID
+	})
+	ue.Unlock()
+	if old == nil {
+		return false
+	}
+	s.log.Info("s1ap: obsolete replacement binding unknown to the eNB; released",
+		zap.String("remote", remoteAddr), zap.Uint32("mme_ue_id", mmeUEID), zap.Uint32("enb_ue_id", enbUEID),
+		zap.Uint64("old_binding_generation", old.BindingGeneration))
+	return true
 }
 
 // failDDNPagingForSyntaxError correlates a connectionless ErrorIndication with

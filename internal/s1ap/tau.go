@@ -313,6 +313,36 @@ func (s *Server) handleIdleTAUMessage(tempUE *uecontext.Context, tai *ies.TAI, n
 		s.scheduleObsoleteS1BindingCleanup(ue, oldBindingGeneration)
 	}
 
+	accept := func() { s.acceptIdleTAU(ue, tauReq, mmeUEID, log) }
+	ue.Lock()
+	waitFor := obsoleteReleaseOnServingENBLocked(ue)
+	ue.Unlock()
+	if waitFor == nil {
+		accept()
+		return
+	}
+	// The new connection reuses the MME UE S1AP ID, so on the same eNB the old
+	// one has to be gone first; see resumeReleasePendingLocked.
+	currentLocked := func() bool {
+		if ue.S1BindingGeneration != newBindingGeneration || detachClaimedLocked(ue) {
+			return false
+		}
+		if ue.ECMState == emm.ECMConnected && ue.ENBS1APID == enbUEID {
+			return true
+		}
+		// The new connection was lost during the wait; the UE sends the TAU
+		// Request again.
+		if ue.EMMState == emm.StateTrackingAreaUpdating {
+			ue.SetEMMState(emm.StateRegistered)
+		}
+		return false
+	}
+	go s.sendWhenReleaseClears(ue, "TAU Accept", waitFor.ENBS1APID, enbUEID, currentLocked, accept, log)
+}
+
+// acceptIdleTAU answers a TAU Request that came in an Initial UE Message, on
+// the connection the UE is now bound to.
+func (s *Server) acceptIdleTAU(ue *uecontext.Context, tauReq *emm.TAURequest, mmeUEID uint32, log *zap.Logger) {
 	log.Info("nas: idle TAU: UE found, sending TAU Accept",
 		zap.Uint32("mme_ue_id", mmeUEID))
 
