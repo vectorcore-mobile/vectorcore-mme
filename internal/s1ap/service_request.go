@@ -20,7 +20,13 @@ import (
 	"github.com/vectorcore/mme/internal/uecontext"
 )
 
-const serviceRequestReleaseWaitTimeout = 500 * time.Millisecond
+// TS 24.301 table 10.2.1: the UE waits T3417 (5 s) for the answer to a Service
+// Request, and longer (T3430, 15 s) for a TAU Accept. The wait ends 500 ms
+// before T3417, which leaves time for the access setup.
+const (
+	timerT3417                       = 5 * time.Second
+	serviceRequestReleaseWaitTimeout = timerT3417 - 500*time.Millisecond
+)
 
 type resumeBearerSelectionRecord struct {
 	EBI                    uint8  `json:"ebi"`
@@ -324,7 +330,10 @@ func (s *Server) handleServiceRequest(
 			zap.Uint64("new_binding_generation", newBindingGeneration))
 		s.sendUEContextReleaseCommand(oldENBAddr, realMmeUEID, oldENBUEID)
 		s.scheduleObsoleteS1BindingCleanup(realUE, oldBindingGeneration)
-		releasePending = false
+		// The new connection reuses the MME UE S1AP ID, so on the same eNB the
+		// old one has to be gone first; see resumeReleasePendingLocked.
+		releasePending = oldENBAddr == enbAddr
+		releaseENBID = oldENBUEID
 	}
 
 	// Remove the temporary UE — its only purpose was to carry the S1AP IDs.
@@ -576,8 +585,10 @@ func (s *Server) resumeIdleUEFromInitialUE(
 		realUE.S1ReleaseENBID = 0
 		realUE.S1ReleaseENBAddr = ""
 		realUE.S1ReleaseGeneration = 0
-		releasePending = false
-		releaseENBID = 0
+		// The new connection reuses the MME UE S1AP ID, so on the same eNB the
+		// old one has to be gone first; see resumeReleasePendingLocked.
+		releasePending = oldENBAddr == enbAddr
+		releaseENBID = oldENBUEID
 	}
 	if tai != nil {
 		realUE.TAI = emmTAIFromS1AP(tai)
@@ -1099,6 +1110,22 @@ func serviceRequestMBRGroupsLocked(ue *uecontext.Context) []serviceRequestMBRGro
 	return out
 }
 
+// resumeReleasePendingLocked reports whether the first message on a UE's new
+// connection has to wait for a UE Context Release Complete: of the UE's own
+// binding, or of a superseded one on the same eNB. TS 36.413 10.6: an eNB that
+// gets the MME UE S1AP ID of a connection it still has in the first returned
+// message of another one answers with an Error Indication, and both are
+// released locally.
+func resumeReleasePendingLocked(ue *uecontext.Context) bool {
+	return ue.S1ReleasePending || obsoleteReleaseOnServingENBLocked(ue) != nil
+}
+
+func obsoleteReleaseOnServingENBLocked(ue *uecontext.Context) *uecontext.ObsoleteS1BindingRelease {
+	return ue.FindObsoleteS1Release(func(rel *uecontext.ObsoleteS1BindingRelease) bool {
+		return rel.ENBAddr == ue.ENBGlobalID
+	})
+}
+
 func (s *Server) sendResumeICSWhenReleaseClears(
 	ue *uecontext.Context,
 	releasePending bool,
@@ -1109,54 +1136,78 @@ func (s *Server) sendResumeICSWhenReleaseClears(
 	log *zap.Logger,
 ) {
 	if !releasePending {
+		// After a failed resume the UE has no binding, but the eNB may still
+		// be releasing an earlier one.
+		ue.Lock()
+		if rel := obsoleteReleaseOnServingENBLocked(ue); rel != nil {
+			releasePending, oldENBUEID = true, rel.ENBS1APID
+		}
+		ue.Unlock()
+	}
+	if !releasePending {
 		send()
 		return
 	}
-	log.Info("s1ap: resume ICS waiting for UE Context Release Complete",
+	// attachStep alone can't distinguish "this resume is still pending" from
+	// "a newer resume has since taken its place" — both look identical
+	// (WaitingICSRespSR). A UE that reconnects faster than this wait's timeout
+	// would otherwise cause this stale goroutine to fire an ICS built from this
+	// resume's own captured (and by now outdated) bearer snapshot on top of the
+	// newer, current binding. The generation check closes that gap.
+	currentLocked := func() bool {
+		return ue.AttachStep == uecontext.AttachStepWaitingICSRespSR && ue.S1BindingGeneration == expectedGeneration
+	}
+	go s.sendWhenReleaseClears(ue, "resume ICS", oldENBUEID, newENBUEID, currentLocked, send, log)
+}
+
+// sendWhenReleaseClears waits, at most serviceRequestReleaseWaitTimeout, until
+// resumeReleasePendingLocked is false and then calls send. It does nothing more
+// once currentLocked, called with the UE locked, is false.
+func (s *Server) sendWhenReleaseClears(
+	ue *uecontext.Context,
+	what string,
+	oldENBUEID uint32,
+	newENBUEID uint32,
+	currentLocked func() bool,
+	send func(),
+	log *zap.Logger,
+) {
+	log.Info("s1ap: "+what+" waiting for UE Context Release Complete",
 		zap.Uint32("old_enb_ue_id", oldENBUEID),
 		zap.Uint32("new_enb_ue_id", newENBUEID),
 		zap.Duration("timeout", serviceRequestReleaseWaitTimeout))
-	go func() {
-		deadline := time.Now().Add(serviceRequestReleaseWaitTimeout)
-		ticker := time.NewTicker(25 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			ue.Lock()
-			stillPending := ue.S1ReleasePending
-			attachStep := ue.AttachStep
-			currentGeneration := ue.S1BindingGeneration
-			ue.Unlock()
+	deadline := time.Now().Add(serviceRequestReleaseWaitTimeout)
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		ue.Lock()
+		stillPending := resumeReleasePendingLocked(ue)
+		current := currentLocked()
+		attachStep := ue.AttachStep
+		currentGeneration := ue.S1BindingGeneration
+		ue.Unlock()
 
-			// attachStep alone can't distinguish "this resume is still
-			// pending" from "a newer resume has since taken its place" —
-			// both look identical (WaitingICSRespSR). A UE that reconnects
-			// faster than this wait's timeout would otherwise cause this
-			// stale goroutine to fire an ICS built from this resume's own
-			// captured (and by now outdated) bearer snapshot on top of the
-			// newer, current binding. The generation check closes that gap.
-			if attachStep != uecontext.AttachStepWaitingICSRespSR || currentGeneration != expectedGeneration {
-				log.Info("s1ap: resume ICS cancelled before release cleared",
-					zap.Uint32("old_enb_ue_id", oldENBUEID),
-					zap.Uint32("new_enb_ue_id", newENBUEID),
-					zap.Uint8("attach_step", attachStep),
-					zap.Uint64("expected_binding_generation", expectedGeneration),
-					zap.Uint64("current_binding_generation", currentGeneration))
-				return
-			}
-			if !stillPending {
-				break
-			}
-			if time.Now().After(deadline) {
-				log.Warn("s1ap: resume ICS proceeding after release wait timeout",
-					zap.Uint32("old_enb_ue_id", oldENBUEID),
-					zap.Uint32("new_enb_ue_id", newENBUEID),
-					zap.Duration("timeout", serviceRequestReleaseWaitTimeout))
-				break
-			}
-			<-ticker.C
+		if !current {
+			log.Info("s1ap: "+what+" cancelled before release cleared",
+				zap.Uint32("old_enb_ue_id", oldENBUEID),
+				zap.Uint32("new_enb_ue_id", newENBUEID),
+				zap.Uint8("attach_step", attachStep),
+				zap.Uint64("current_binding_generation", currentGeneration))
+			return
 		}
-		send()
-	}()
+		if !stillPending {
+			break
+		}
+		if time.Now().After(deadline) {
+			log.Warn("s1ap: "+what+" proceeding after release wait timeout",
+				zap.Uint32("old_enb_ue_id", oldENBUEID),
+				zap.Uint32("new_enb_ue_id", newENBUEID),
+				zap.Duration("timeout", serviceRequestReleaseWaitTimeout))
+			break
+		}
+		<-ticker.C
+	}
+	send()
 }
 
 func sortedDedicatedBearerEBIsLocked(ue *uecontext.Context) []uint8 {

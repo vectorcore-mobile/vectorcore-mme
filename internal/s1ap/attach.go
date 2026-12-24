@@ -978,6 +978,13 @@ func (s *Server) processSMCComplete(ue *uecontext.Context, body []byte, log *zap
 	}
 	mmeUEID := ue.MMEUES1APID
 	ue.AttachStep = uecontext.AttachStepWaitingULA
+	// TS 33.401 7.2.6.2: KeNB is derived with the uplink NAS COUNT of the most
+	// recent NAS Security Mode Complete. More uplink NAS (an ESM Information
+	// Response, an Identity Response) can follow before the Initial Context
+	// Setup, so it is derived here and not when that is sent.
+	if err := s.createASSecuritySnapshotLocked(ue, "security_mode_complete"); err != nil {
+		log.Warn("s1ap: KeNB not derived at Security Mode Complete", zap.Error(err))
+	}
 	ue.Unlock()
 	if checker, ok := s.s6a.(interface {
 		S13Enabled() bool

@@ -1577,8 +1577,8 @@ func TestInitialUEMessageExtendedServiceRequestDuplicatePendingResumeRetransmits
 	}
 
 	srv.handleMessage(addr, pdu.BuildInitiatingMessage(pdu.ProcInitialUEMessage, aper.CriticalityIgnore, secondIEs))
-	// The first connection (eNB UE ID 118) is superseded and released, then
-	// the ICS is sent on the new one.
+	// The first connection (eNB UE ID 118) is superseded and released; once the
+	// eNB confirms that, the ICS is sent on the new one.
 	sawRelease := false
 	for {
 		select {
@@ -1589,6 +1589,7 @@ func TestInitialUEMessageExtendedServiceRequestDuplicatePendingResumeRetransmits
 			}
 			if msg.Type == pdu.PDUTypeInitiatingMessage && msg.ProcedureCode == pdu.ProcUEContextRelease && !sawRelease {
 				sawRelease = true
+				srv.handleUEContextReleaseComplete(addr, &pdu.PDU{}, releaseCompleteIDs(realUE.MMEUES1APID, 118))
 				continue
 			}
 			if msg.Type != pdu.PDUTypeInitiatingMessage || msg.ProcedureCode != pdu.ProcInitialContextSetup {

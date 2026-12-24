@@ -670,17 +670,24 @@ func decodeICSResponseERABSetupItem(itemBytes []byte) (*icsResponseERABSetup, er
 // handleInitialContextSetupFailure handles an unsuccessful Initial Context Setup.
 func (s *Server) handleInitialContextSetupFailure(remoteAddr string, p *pdu.PDU, ieList []pdu.ProtocolIE) {
 	var mmeUEID uint32
+	fields := []zap.Field{zap.String("remote", remoteAddr)}
 
 	for _, ie := range ieList {
-		if ie.ID == pdu.IEMMEUES1APID {
+		switch ie.ID {
+		case pdu.IEMMEUES1APID:
 			id, _ := ies.DecodeMMEUEApID(ie.Value)
 			mmeUEID = id
+		case pdu.IECause:
+			if group, cause, err := ies.DecodeCause(ie.Value); err == nil {
+				fields = append(fields,
+					zap.String("cause_group_name", ies.CauseGroupName(group)),
+					zap.Uint8("cause", cause),
+					zap.String("cause_name", ies.CauseName(group, cause)))
+			}
 		}
 	}
 
-	s.log.Warn("s1ap: Initial Context Setup Failure",
-		zap.String("remote", remoteAddr),
-		zap.Uint32("mme_ue_id", mmeUEID))
+	s.log.Warn("s1ap: Initial Context Setup Failure", append(fields, zap.Uint32("mme_ue_id", mmeUEID))...)
 
 	ue, ok := s.ueManager.GetByMMEID(mmeUEID)
 	if !ok {
@@ -757,8 +764,44 @@ func (s *Server) handleErrorIndication(remoteAddr string, p *pdu.PDU, ieList []p
 	if causePresent && causeGroup == ies.CauseGroupProtocol && cause == ies.CauseProtocolTransferSyntaxError {
 		s.failDDNPagingForSyntaxError(remoteAddr)
 	}
+	if causePresent && causeGroup == ies.CauseGroupRadioNetwork && isUnknownS1APIDCause(cause) &&
+		s.retireObsoleteS1BindingOnErrorIndication(remoteAddr, mmeUEID, enbUEID) {
+		metrics.S1APMessagesTotal.WithLabelValues("ErrorIndication", "inbound", "ok").Inc()
+		return
+	}
 	s.rollbackResumeICSOnErrorIndication(remoteAddr, mmeUEID, enbUEID)
 	metrics.S1APMessagesTotal.WithLabelValues("ErrorIndication", "inbound", "ok").Inc()
+}
+
+func isUnknownS1APIDCause(cause uint8) bool {
+	switch cause {
+	case ies.CauseRadioNetworkUnknownMMEUES1APID, ies.CauseRadioNetworkUnknownENBUES1APID, ies.CauseRadioNetworkUnknownPairUES1APID:
+		return true
+	}
+	return false
+}
+
+// retireObsoleteS1BindingOnErrorIndication handles an eNB that no longer knows
+// the superseded connection it was told to release. TS 36.413 10.6: that
+// connection is then released locally, so there is no Release Complete to wait
+// for. The UE's current connection has another eNB UE S1AP ID and goes on.
+func (s *Server) retireObsoleteS1BindingOnErrorIndication(remoteAddr string, mmeUEID, enbUEID uint32) bool {
+	ue, ok := s.ueManager.GetByMMEID(mmeUEID)
+	if !ok {
+		return false
+	}
+	ue.Lock()
+	old := ue.TakeObsoleteS1Release(func(rel *uecontext.ObsoleteS1BindingRelease) bool {
+		return rel.ENBAddr == remoteAddr && rel.ENBS1APID == enbUEID
+	})
+	ue.Unlock()
+	if old == nil {
+		return false
+	}
+	s.log.Info("s1ap: obsolete replacement binding unknown to the eNB; released",
+		zap.String("remote", remoteAddr), zap.Uint32("mme_ue_id", mmeUEID), zap.Uint32("enb_ue_id", enbUEID),
+		zap.Uint64("old_binding_generation", old.BindingGeneration))
+	return true
 }
 
 // failDDNPagingForSyntaxError correlates a connectionless ErrorIndication with

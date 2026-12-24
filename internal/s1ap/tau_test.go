@@ -776,6 +776,7 @@ func TestHandleIdleTAUMessage_RepeatedInactiveInitialUEBindingsDoNotAccumulate(t
 				if err != nil || msg.ProcedureCode != pdu.ProcUEContextRelease {
 					t.Fatalf("iteration %d: expected targeted old-binding Release Command, err=%v pdu=%x", i, err, oldRelease)
 				}
+				srv.handleUEContextReleaseComplete(remoteAddr, nil, releaseCompleteIDs(mmeID, enbID-1))
 			case <-time.After(100 * time.Millisecond):
 				t.Fatalf("iteration %d: no old-binding release", i)
 			}
@@ -845,6 +846,8 @@ func TestHandleIdleTAUMessage_MultipleObsoleteBindingsEachRetiredIndependently(t
 			case <-time.After(100 * time.Millisecond):
 				t.Fatalf("iteration %d: no old-binding release", i)
 			}
+			// The TAU Accept waits until the eNB has released the old ones.
+			continue
 		}
 		select {
 		case <-ch: // TAU Accept
@@ -888,10 +891,14 @@ func TestHandleIdleTAUMessage_MultipleObsoleteBindingsEachRetiredIndependently(t
 		{ID: pdu.IEMMEUES1APID, Value: ies.EncodeMMEUEApID(mmeID)},
 		{ID: pdu.IEENBS1APID, Value: ies.EncodeENBUEApID(5000)},
 	})
-	select {
-	case unexpected := <-ch:
-		t.Fatalf("obsolete binding 5000 Release Complete produced unexpected message: %x", unexpected)
-	case <-time.After(25 * time.Millisecond):
+	// Now the TAU Accept, once, and the release of the inactive binding 5002.
+	for _, want := range []uint8{pdu.ProcDownlinkNASTransport, pdu.ProcUEContextRelease} {
+		if code, ok := nextProcedure(t, ch, 200*time.Millisecond); !ok || code != want {
+			t.Fatalf("after 5000's Release Complete: procedure %d (sent %v), want %d", code, ok, want)
+		}
+	}
+	if code, ok := nextProcedure(t, ch, 50*time.Millisecond); ok {
+		t.Fatalf("procedure %d sent as well", code)
 	}
 
 	realUE.Lock()
@@ -1803,10 +1810,22 @@ func TestHandleIdleTAUMessage_RetransmitOldGUTIDuringPendingReallocation(t *test
 	tempUE2.Unlock()
 
 	srv.handleIdleTAUMessage(tempUE2, nil, buildPlainTAUNASPDU(emm.EPSUpdateTypePeriodic, oldGUTI))
-	select {
-	case <-ch:
-	case <-time.After(100 * time.Millisecond):
-		t.Fatal("no retransmitted TAU Accept sent")
+	if code, ok := nextProcedure(t, ch, 100*time.Millisecond); !ok || code != pdu.ProcUEContextRelease {
+		t.Fatalf("procedure %d (sent %v), want the release of connection 5001", code, ok)
+	}
+	srv.handleUEContextReleaseComplete(remoteAddr, nil, releaseCompleteIDs(realUE.MMEUES1APID, 5001))
+	if code, ok := nextProcedure(t, ch, 200*time.Millisecond); !ok || code != pdu.ProcDownlinkNASTransport {
+		t.Fatalf("procedure %d (sent %v), want the retransmitted TAU Accept", code, ok)
+	}
+	// The retry is counted just after the message is sent.
+	for i := 0; i < 50; i++ {
+		realUE.Lock()
+		counted := realUE.GUTIReallocRetry > 0
+		realUE.Unlock()
+		if counted {
+			break
+		}
+		time.Sleep(time.Millisecond)
 	}
 
 	if found, ok := srv.ueManager.GetByGUTI(oldGUTIStr); !ok || found != realUE {
