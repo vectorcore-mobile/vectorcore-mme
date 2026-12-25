@@ -291,7 +291,16 @@ type SGdConfig struct {
 	SGdSCAddressEncoding string        `yaml:"sgd_sc_address_encoding"`
 	MMENumberForMTSMS    string        `yaml:"mme_number_for_mt_sms"`
 	TransactionTimeout   time.Duration `yaml:"transaction_timeout"`
+	// NonBroadcastLAC is the location area code sent to a UE whose combined
+	// Attach/TAU is accepted for "SMS only" with SMS in MME (TS 24.301
+	// §5.5.1.3.4.2, TS 23.272 Annex C). No 2G/3G cell of the PLMN may
+	// broadcast it. 0 or missing: DefaultNonBroadcastLAC.
+	NonBroadcastLAC uint16 `yaml:"non_broadcast_lac"`
 }
+
+// DefaultNonBroadcastLAC is our own choice, not a 3GPP value: the highest code
+// below the reserved FFFE (TS 23.003 §4.1).
+const DefaultNonBroadcastLAC uint16 = 0xfffd
 
 // SMSConfig is cross-cutting SMS routing policy that is not owned by either
 // transport. PreferredTransport is only consulted for a UE registered on
@@ -312,7 +321,8 @@ type SGsConfig struct {
 	Enabled bool `yaml:"enabled"`
 	// SMSOnly restricts the SGs association to SMS relay: the MME still
 	// performs the SGs Location Update, but never treats the UE as CS
-	// Fallback capable (no Extended Service Request/CSFB-indicator handling).
+	// Fallback capable (no Extended Service Request/CSFB-indicator handling)
+	// and tells it so: Additional update result "SMS only".
 	SMSOnly           bool               `yaml:"smsonly"`
 	ReconnectInterval time.Duration      `yaml:"reconnect_interval"`
 	RequestTimeout    time.Duration      `yaml:"request_timeout"`
@@ -664,6 +674,12 @@ func Load(path string) (*Config, error) {
 		}
 		if cfg.SGd.SGdSCAddressEncoding != "tbcd" && cfg.SGd.SGdSCAddressEncoding != "ascii_digits" {
 			return nil, fmt.Errorf("config: sgd.sgd_sc_address_encoding must be tbcd or ascii_digits")
+		}
+		if cfg.SGd.NonBroadcastLAC == 0 {
+			cfg.SGd.NonBroadcastLAC = DefaultNonBroadcastLAC
+		}
+		if cfg.SGd.NonBroadcastLAC == 0xfffe {
+			return nil, fmt.Errorf("config: sgd.non_broadcast_lac must not be 65534 (reserved, TS 23.003)")
 		}
 		if cfg.SGd.TransactionTimeout <= 0 {
 			return nil, fmt.Errorf("config: sgd.transaction_timeout must be greater than 0")

@@ -170,6 +170,10 @@ sgd:
   sgd_sc_address_encoding: "tbcd"
   transaction_timeout: "30s"
   mme_number_for_mt_sms: "+15551230001"
+  # Phones that ask for a combined attach are told "SMS only" (no CS Fallback), with
+  # this location area code (TS 24.301 5.5.1.3.4.2). It must be one that no 2G/3G cell of
+  # your network broadcasts; not 65534. Missing: 65533.
+  non_broadcast_lac: 65533
 
 # MME-to-VLR SGs-AP association (TS 29.118), used for CS Fallback and/or
 # SMS over SGs. The MME opens its own outbound SCTP association per listed
@@ -180,7 +184,8 @@ sgs:
   enabled: false
   # true: SGs association is used for SMS relay only; the MME performs the
   # Location Update but never signals CS Fallback for the UE (no Extended
-  # Service Request / CSFB-indicator handling). false: full CSFB.
+  # Service Request / CSFB-indicator handling), and phones are told "SMS
+  # only". false: full CSFB.
   smsonly: false
   reconnect_interval: "5s"
   request_timeout: "10s"

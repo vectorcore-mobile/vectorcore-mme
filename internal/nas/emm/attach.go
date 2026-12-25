@@ -61,10 +61,9 @@ type AttachAcceptParams struct {
 	ESMContainer             []byte
 	EPSNetworkFeatureSupport *EPSNetworkFeatureSupport
 	AdditionalUpdateResult   *uint8
-	// LAI is the real SGs-assigned location area identification (TS 24.301
-	// §8.2.1.3), included only for a genuine combined attach where an SGs
-	// Location Update actually succeeded. It is deliberately distinct from
-	// the SGd-only "combined" result, which never carries a LAI.
+	// LAI is the SGs-assigned location area identification (TS 24.301
+	// §8.2.1.3), or the non-broadcast one of "SMS only" with SMS in MME
+	// (§5.5.1.3.4.2).
 	LAI *LAI
 	// NewTMSI is a VLR-assigned TMSI (from SGsAP-LOCATION-UPDATE-ACCEPT)
 	// relayed to the UE via the "MS identity" IE, TS 29.118 §5.2.2.3. Only

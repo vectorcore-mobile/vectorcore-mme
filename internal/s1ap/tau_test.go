@@ -175,7 +175,7 @@ func TestAttachAcceptRegistrationUsesPerUECompletedSGdOutcome(t *testing.T) {
 		sgdEnabled bool
 		smsState   uecontext.SMSRegistrationState
 		result     uint8
-		f0         bool
+		smsOnly    bool
 	}{
 		{"combined_registered", emm.AttachTypeCombinedEPSAndIMSI, true, uecontext.SMSRegistrationRegistered, emm.AttachTypeCombinedEPSAndIMSI, true},
 		{"combined_sgd_disabled", emm.AttachTypeCombinedEPSAndIMSI, false, uecontext.SMSRegistrationRegistered, emm.AttachTypeEPSOnly, false},
@@ -185,17 +185,21 @@ func TestAttachAcceptRegistrationUsesPerUECompletedSGdOutcome(t *testing.T) {
 		{"eps_only_registered", emm.AttachTypeEPSOnly, true, uecontext.SMSRegistrationRegistered, emm.AttachTypeEPSOnly, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv.sgdCfg = config.SGdConfig{Enabled: tc.sgdEnabled}
+			srv.sgdCfg = config.SGdConfig{Enabled: tc.sgdEnabled, NonBroadcastLAC: 0xfffd}
 			ue := uecontext.NewContext(1)
+			ue.GUTI = &emm.GUTI{PLMN: [3]byte{0x00, 0xF1, 0x10}}
+			ue.TAI = &emm.TAI{PLMN: [3]byte{0x00, 0xF2, 0x20}, TAC: 1}
 			got, additional, lai, _, _ := srv.attachAcceptRegistration(ue, tc.attachType, tc.smsState)
 			if got != tc.result {
 				t.Fatalf("result got %#x, want %#x", got, tc.result)
 			}
-			if (additional != nil) != tc.f0 || additional != nil && *additional != 0 {
-				t.Fatalf("additional update result got %v, want F0 present=%t", additional, tc.f0)
+			if (additional != nil) != tc.smsOnly || additional != nil && *additional != emm.AdditionalUpdateResultSMSOnly {
+				t.Fatalf("additional update result got %v, want SMS only=%t", additional, tc.smsOnly)
 			}
-			if lai != nil {
-				t.Fatalf("expected no LAI without a genuine SGs association, got %+v", lai)
+			// The non-broadcast LAI, in the PLMN of the GUTI.
+			want := emm.LAI{PLMN: [3]byte{0x00, 0xF1, 0x10}, LAC: 0xfffd}
+			if (lai != nil) != tc.smsOnly || lai != nil && *lai != want {
+				t.Fatalf("LAI got %+v, want %+v present=%t", lai, want, tc.smsOnly)
 			}
 		})
 	}
@@ -225,6 +229,44 @@ func TestAttachAcceptRegistrationPrefersGenuineSGsAssociation(t *testing.T) {
 	}
 	if gotTMSI == nil || *gotTMSI != pendingTMSI {
 		t.Fatalf("expected the pending SGs TMSI, got %v", gotTMSI)
+	}
+}
+
+// With SGs, "SMS only" is told when sgs.smsonly rules out CS Fallback or the UE asked
+// for it, in Attach and TAU alike; with full CSFB nothing is added.
+func TestSGsAdditionalUpdateResult(t *testing.T) {
+	bit := emm.AdditionalUpdateTypeSMSOnlyBit
+	for _, tc := range []struct {
+		name               string
+		smsonly, requested bool
+		want               bool
+	}{
+		{"csfb", false, false, false},
+		{"smsonly", true, false, true},
+		{"requested", false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newTAUTestServer()
+			srv.sgsCfg = config.SGsConfig{Enabled: true, SMSOnly: tc.smsonly}
+			ue := uecontext.NewContext(1)
+			ue.SGsState = uecontext.SGsUEAssociated
+			ue.SGsLAI = &emm.LAI{PLMN: [3]byte{0x00, 0xF1, 0x10}, LAC: 7}
+			ue.RequestedSMSOnly = tc.requested
+			req := &emm.TAURequest{EPSUpdateType: emm.EPSUpdateTypeCombined}
+			if tc.requested {
+				req.AdditionalUpdateType = &bit
+			}
+			_, attach, attachLAI, _, _ := srv.attachAcceptRegistration(ue, emm.AttachTypeCombinedEPSAndIMSI, ue.SMSRegistrationState)
+			_, _, tauLAI, tau, _ := srv.tauAcceptResultForRequest(ue, req)
+			for _, got := range []*uint8{attach, tau} {
+				if (got != nil) != tc.want || got != nil && *got != emm.AdditionalUpdateResultSMSOnly {
+					t.Errorf("attach %v, TAU %v, want SMS only=%t", attach, tau, tc.want)
+				}
+			}
+			if attachLAI == nil || attachLAI.LAC != 7 || tauLAI == nil || tauLAI.LAC != 7 {
+				t.Errorf("LAI of the VLR lost: %+v %+v", attachLAI, tauLAI)
+			}
+		})
 	}
 }
 
@@ -327,7 +369,7 @@ func TestProcessTrackingAreaUpdate_CombinedRequestWithoutSGsUsesEPSResultAndCaus
 
 func TestProcessTrackingAreaUpdate_CombinedRequestWithOperationalSMSInMMEUsesSMSOnlyResult(t *testing.T) {
 	srv := newTAUTestServer()
-	srv.sgdCfg = config.SGdConfig{Enabled: true}
+	srv.sgdCfg = config.SGdConfig{Enabled: true, NonBroadcastLAC: 0xfffd}
 	const remoteAddr = "10.0.0.12:36412"
 	ch := setupSendCapture(srv, remoteAddr)
 	ue, _ := makeRegisteredUEWithNullKeys(srv, remoteAddr)
@@ -358,11 +400,11 @@ func TestProcessTrackingAreaUpdate_CombinedRequestWithOperationalSMSInMMEUsesSMS
 		if accept.EMMCause != nil {
 			t.Fatalf("SMS-in-MME TAU unexpectedly included EMM cause %#x", *accept.EMMCause)
 		}
-		if accept.AdditionalUpdateResult != nil {
-			t.Fatalf("combined SGd TAU unexpectedly included Additional Update Result %#x", *accept.AdditionalUpdateResult)
+		if accept.AdditionalUpdateResult == nil || *accept.AdditionalUpdateResult != emm.AdditionalUpdateResultSMSOnly {
+			t.Fatalf("combined SGd TAU Additional Update Result %v, want SMS only", accept.AdditionalUpdateResult)
 		}
-		if accept.LAI != nil {
-			t.Fatalf("combined SGd TAU unexpectedly included LAI %+v", accept.LAI)
+		if accept.LAI == nil || accept.LAI.LAC != 0xfffd {
+			t.Fatalf("combined SGd TAU LAI %+v, want the non-broadcast one", accept.LAI)
 		}
 		for _, ebi := range []uint8{5, 6, 7, 8, 9} {
 			if accept.EPSBearerStatus == nil || !accept.EPSBearerStatus.HasEBI(ebi) {

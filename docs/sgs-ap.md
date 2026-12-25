@@ -60,7 +60,9 @@ has recorded `ue.SGsState = SGsUEAssociated` and `ue.SGsLAI`.
 
 `sgs.smsonly` restricts the association to SMS relay: the MME still
 performs the Location Update, but never treats the UE as CS Fallback
-capable (no Extended Service Request/CSFB-indicator handling). `smsonly`
+capable (no Extended Service Request/CSFB-indicator handling), and tells it so:
+the combined Attach/TAU Accept has Additional update result "SMS only" (TS 24.301
+§5.5.1.3.4.2, §5.5.3.3.4.2). A UE that itself asked for "SMS only" gets it as well. `smsonly`
 is independent of - and takes priority as a network policy over - whatever
 the UE itself requested via Additional Update Type.
 

@@ -27,6 +27,14 @@ EPS-only Attach and applicable TAU ULRs include SMS-in-MME registration
 information. A successful ULA marks the UE SMS-registered. A registration
 rejection leaves the EPS procedure intact and prevents MO/MT SMS for that UE.
 
+An SMS-registered UE that asks for a combined Attach or TAU, and has no SGs
+association, gets a combined result with Additional update result "SMS only" and a
+LAI that no cell broadcasts, `sgd.non_broadcast_lac` (default 65533) in the PLMN of its
+GUTI: TS 24.301 §5.5.1.3.4.2 and §5.5.3.3.4.2, TS 23.272 Annex C. Phones with IMS voice
+then do not try CS Fallback. A phone that prefers voice and has no IMS voice leaves
+LTE for 2G/3G, as the same clauses demand. Before, the MME sent "no additional
+information" and no LAI, as a Cisco MME did.
+
 SGd application `16777313` is advertised only when enabled. Direct peer and
 DRA routing both use the existing Diameter capability selection. The SGd
 configuration deliberately has no peer, route, Destination-Host, or
