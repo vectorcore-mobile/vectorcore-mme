@@ -676,7 +676,7 @@ func (s *Server) tauAcceptOptionsForRequest(ue *uecontext.Context, log *zap.Logg
 	var requestStatus *emm.EPSBearerContextStatus
 	reconcileRequestStatus := true
 	if req != nil {
-		updateResult, nonEPSCause, lai, additionalResult, newTMSI = s.tauAcceptResultForRequest(ue, req)
+		updateResult, nonEPSCause, lai, additionalResult, newTMSI = s.tauAcceptResultForRequest(ue, req.EPSUpdateType)
 		requestStatus = req.EPSBearerStatus
 		// Reconcile the bearer-status view for active-flag TAU, where the UE is
 		// explicitly requesting resume for its currently active bearers, and for
@@ -1009,8 +1009,7 @@ func (s *Server) sendTAUAcceptWithOptions(ue *uecontext.Context, log *zap.Logger
 	return nil
 }
 
-func (s *Server) tauAcceptResultForRequest(ue *uecontext.Context, req *emm.TAURequest) (uint8, *uint8, *emm.LAI, *uint8, *uint32) {
-	updateType := req.EPSUpdateType
+func (s *Server) tauAcceptResultForRequest(ue *uecontext.Context, updateType uint8) (uint8, *uint8, *emm.LAI, *uint8, *uint32) {
 	// TS 24.301 v16.9.0 §5.5.3.3.4.2 permits combined TAU success for EPS and
 	// SMS only.  SGd is not SGs/VLR registration, so this is available only
 	// after the actual SMS-in-MME registration outcome is authoritative.
@@ -1026,12 +1025,13 @@ func (s *Server) tauAcceptResultForRequest(ue *uecontext.Context, req *emm.TAURe
 			// A genuine SGs Location Update already succeeded for this UE
 			// (typically triggered by an earlier Attach or TAU - see
 			// maybeSendSGsLocationUpdateRequest). Report the real LAI.
-			smsOnly := req.AdditionalUpdateType != nil && *req.AdditionalUpdateType&emm.AdditionalUpdateTypeSMSOnlyBit != 0
-			return emm.EPSUpdateResultCombinedTALAUpdated, nil, sgsLAI, s.sgsAdditionalUpdateResult(smsOnly), pendingTMSI
+			return emm.EPSUpdateResultCombinedTALAUpdated, nil, sgsLAI, nil, pendingTMSI
 		}
 		if s.sgdCfg.Enabled && smsRegistered {
-			smsOnly, lai := s.smsInMMEResult(ue)
-			return emm.EPSUpdateResultCombinedTALAUpdated, nil, lai, smsOnly, nil
+			// Cisco's captured successful SGd flow uses periodic TAU. If a UE
+			// does send a combined TAU, keep the result consistent with its
+			// successful combined Attach without synthesising LAI/F2/CS state.
+			return emm.EPSUpdateResultCombinedTALAUpdated, nil, nil, nil, nil
 		}
 		// No operational SMS-in-MME outcome exists for this UE.  This remains
 		// EPS-only rather than falsely reporting an SGs/VLR registration. A

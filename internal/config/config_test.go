@@ -748,33 +748,3 @@ operator:
 		t.Fatal("Load() expected invalid operator.nitz.timezone error")
 	}
 }
-
-// sgd.non_broadcast_lac: a default without the setting, and not the reserved FFFE.
-func TestLoadSGdNonBroadcastLAC(t *testing.T) {
-	for line, want := range map[string]uint16{
-		"":                           config.DefaultNonBroadcastLAC,
-		"  non_broadcast_lac: 1234":  1234,
-		"  non_broadcast_lac: 65534": 0, // refused
-	} {
-		path := filepath.Join(t.TempDir(), "mme.yaml")
-		if err := os.WriteFile(path, []byte(`
-nf:
-  origin_host: mme.example
-  mcc: "001"
-  mnc: "01"
-sgd:
-  enabled: true
-  smsc_address: "+15551230000"
-  mme_number_for_mt_sms: "+15551230001"
-`+line+"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		cfg, err := load(t, path)
-		if (err != nil) != (want == 0) {
-			t.Fatalf("%q: error %v", line, err)
-		}
-		if err == nil && cfg.SGd.NonBroadcastLAC != want {
-			t.Errorf("%q: got %d, want %d", line, cfg.SGd.NonBroadcastLAC, want)
-		}
-	}
-}

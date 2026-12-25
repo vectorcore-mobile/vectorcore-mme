@@ -1676,8 +1676,14 @@ func logAssignedGUTI(log *zap.Logger, msg string, mmeUEID uint32, imsi string, g
 
 // attachAcceptRegistration uses the completed, per-UE registration outcome
 // rather than temporary Diameter/SGs peer state. A genuine SGs association
-// (real VLR, real LAI) takes priority over SMS in MME (SGd).
-//
+// (real VLR, real LAI) takes priority over the Cisco SGd-only reference
+// behavior, which responds to successful combined Attach with result 2 and
+// explicit Additional Update Result F0, without SGs, CS service, LAI, or CS
+// TMSI. A fresh Attach's SGs association is essentially never already up at
+// this point - HandleLocationUpdateAccept/Reject and the SGs Location
+// Update itself only run after Attach Accept is sent (see
+// maybeSendSGsLocationUpdateRequest) - so real combined-with-LAI attach
+// results, in practice, first appear on the UE's next TAU.
 // attachAcceptRegistration returns the Attach result, Additional update
 // result, LAI, VLR TMSI and, for an "EPS only" answer to a combined attach
 // whose SGs Location Update failed, the EMM cause (TS 24.301 §5.5.1.3.4.3).
@@ -1690,49 +1696,18 @@ func (s *Server) attachAcceptRegistration(ue *uecontext.Context, attachType uint
 	sgsLAI := ue.SGsLAI
 	pendingTMSI := ue.SGsPendingNewTMSI
 	failCause := ue.SGsLUFailCause
-	requestedSMSOnly := ue.RequestedSMSOnly
 	ue.Unlock()
 	if s.sgsCfg.Enabled && sgsAssociated && sgsLAI != nil {
-		return emm.AttachTypeCombinedEPSAndIMSI, s.sgsAdditionalUpdateResult(requestedSMSOnly), sgsLAI, pendingTMSI, nil
+		return emm.AttachTypeCombinedEPSAndIMSI, nil, sgsLAI, pendingTMSI, nil
 	}
 	if s.sgdCfg.Enabled && smsState == uecontext.SMSRegistrationRegistered {
-		smsOnly, lai := s.smsInMMEResult(ue)
-		return emm.AttachTypeCombinedEPSAndIMSI, smsOnly, lai, nil, nil
+		noAdditionalInfo := uint8(0)
+		return emm.AttachTypeCombinedEPSAndIMSI, &noAdditionalInfo, nil, nil, nil
 	}
 	if s.sgsCfg.Enabled && failCause != 0 {
 		return emm.AttachTypeEPSOnly, nil, nil, nil, &failCause
 	}
 	return emm.AttachTypeEPSOnly, nil, nil, nil, nil
-}
-
-// sgsAdditionalUpdateResult is the Additional update result for a UE with an SGs
-// association: "SMS only" when the UE asked for that, or when sgs.smsonly rules out
-// CS Fallback (TS 24.301 §5.5.1.3.4.2, §5.5.3.3.4.2); else none.
-func (s *Server) sgsAdditionalUpdateResult(requestedSMSOnly bool) *uint8 {
-	if !requestedSMSOnly && !s.sgsCfg.SMSOnly {
-		return nil
-	}
-	v := emm.AdditionalUpdateResultSMSOnly
-	return &v
-}
-
-// smsInMMEResult is what a UE gets whose SMS goes over SGd. There is no VLR, so no CS
-// Fallback: the network "shall indicate 'SMS only'" and "shall provide a
-// non-broadcast LAI" (TS 24.301 §5.5.1.3.4.2, §5.5.3.3.4.2). Without the indication an
-// iPhone X tried CS Fallback, and left the network when it was rejected. The LAI has
-// the PLMN of the GUTI, else the PLMN of the CS domain would have to be an
-// equivalent PLMN (same clauses). No TMSI is needed for SMS in MME.
-func (s *Server) smsInMMEResult(ue *uecontext.Context) (*uint8, *emm.LAI) {
-	v := emm.AdditionalUpdateResultSMSOnly
-	ue.Lock()
-	defer ue.Unlock()
-	switch {
-	case ue.GUTI != nil:
-		return &v, &emm.LAI{PLMN: ue.GUTI.PLMN, LAC: s.sgdCfg.NonBroadcastLAC}
-	case ue.TAI != nil:
-		return &v, &emm.LAI{PLMN: ue.TAI.PLMN, LAC: s.sgdCfg.NonBroadcastLAC}
-	}
-	return &v, nil
 }
 
 // deferAttachAcceptForSGsLocationUpdate starts the SGs Location Update of a

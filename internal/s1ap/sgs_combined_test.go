@@ -1,12 +1,10 @@
 package s1ap
 
 import (
-	"bytes"
 	"net"
 	"testing"
 	"time"
 
-	"github.com/vectorcore/mme/internal/config"
 	"github.com/vectorcore/mme/internal/gtpv2"
 	"github.com/vectorcore/mme/internal/nas/emm"
 	"github.com/vectorcore/mme/internal/nas/security"
@@ -23,8 +21,6 @@ type attachAcceptIEs struct {
 	lai      []byte
 	msID     []byte
 	emmCause *uint8
-	// additional is the Additional update result value, if present.
-	additional *uint8
 }
 
 func parseAttachAccept(t *testing.T, plain []byte) attachAcceptIEs {
@@ -40,8 +36,6 @@ func parseAttachAccept(t *testing.T, plain []byte) attachAcceptIEs {
 		iei := plain[i]
 		switch {
 		case iei&0xf0 == 0xf0: // type 1, half octet
-			v := iei & 0x0f
-			out.additional = &v
 			i++
 		case iei == 0x13: // LAI, TV 6
 			out.lai = plain[i+1 : i+6]
@@ -301,28 +295,5 @@ func TestTAUAcceptWithTMSIWaitsForTAUComplete(t *testing.T) {
 	defer ue.Unlock()
 	if ue.AttachStep != uecontext.AttachStepNone || len(ue.PendingTAUAcceptNAS) != 0 {
 		t.Fatalf("after TAU Complete: step %d, pending accept %d bytes", ue.AttachStep, len(ue.PendingTAUAcceptNAS))
-	}
-}
-
-// SMS over SGd only: the Attach Accept on the wire says "SMS only" with the
-// non-broadcast LAI (TS 24.301 §5.5.1.3.4.2), and has no TMSI and no EMM cause.
-func TestCombinedAttachWithSGdSaysSMSOnly(t *testing.T) {
-	srv := newTAUTestServer()
-	srv.sgdCfg = config.SGdConfig{Enabled: true, NonBroadcastLAC: 0xfffd}
-	const remoteAddr = "192.0.2.39:36412"
-	ch := setupSendCapture(srv, remoteAddr)
-	ue := newCombinedAttachUE(t, srv, remoteAddr)
-	ue.Lock()
-	ue.SMSRegistrationState = uecontext.SMSRegistrationRegistered
-	plmn := ue.TAI.PLMN
-	ue.Unlock()
-
-	srv.HandleCSRResult(ue.MMEUES1APID, combinedAttachCSRsp(), nil)
-
-	got := readAttachAcceptFromICS(t, ch)
-	want := append(plmn[:], 0xff, 0xfd)
-	if got.result != emm.AttachTypeCombinedEPSAndIMSI || got.additional == nil || *got.additional != 2 ||
-		!bytes.Equal(got.lai, want) || got.msID != nil || got.emmCause != nil {
-		t.Fatalf("Attach Accept %+v, want combined, SMS only, LAI %x", got, want)
 	}
 }
