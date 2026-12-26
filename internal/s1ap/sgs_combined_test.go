@@ -211,6 +211,27 @@ func TestCombinedAttachSGsLocationUpdateFailureGivesEPSOnlyWithCause(t *testing.
 	}
 }
 
+// Without SGs and SGd there is no CS domain and no SMS in MME: the Attach Accept on
+// the wire says "EPS only" with EMM cause #18.
+func TestCombinedAttachWithoutSGsAndSGdSaysCSDomainNotAvailable(t *testing.T) {
+	srv, _ := sgsTestServer()
+	srv.sgsCfg.Enabled = false
+	srv.sgdCfg.Enabled = false
+	const remoteAddr = "192.0.2.33:36412"
+	ch := setupSendCapture(srv, remoteAddr)
+	ue := newCombinedAttachUE(t, srv, remoteAddr)
+
+	srv.HandleCSRResult(ue.MMEUES1APID, combinedAttachCSRsp(), nil)
+
+	acc := readAttachAcceptFromICS(t, ch)
+	if acc.result != emm.AttachTypeEPSOnly || acc.lai != nil || acc.msID != nil {
+		t.Fatalf("got result %d, LAI %v, MS identity %v; want EPS only without either", acc.result, acc.lai, acc.msID)
+	}
+	if acc.emmCause == nil || *acc.emmCause != emm.CauseCSDomainNotAvailable {
+		t.Fatalf("EMM cause got %v, want #18", acc.emmCause)
+	}
+}
+
 func TestEPSOnlyAttachIsNotDeferredForSGs(t *testing.T) {
 	srv, fake := sgsTestServer()
 	const remoteAddr = "192.0.2.32:36412"

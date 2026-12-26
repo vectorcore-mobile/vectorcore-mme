@@ -1513,8 +1513,8 @@ func logAssignedGUTI(log *zap.Logger, msg string, mmeUEID uint32, imsi string, g
 // maybeSendSGsLocationUpdateRequest) - so real combined-with-LAI attach
 // results, in practice, first appear on the UE's next TAU.
 // attachAcceptRegistration returns the Attach result, Additional update
-// result, LAI, VLR TMSI and, for an "EPS only" answer to a combined attach
-// whose SGs Location Update failed, the EMM cause (TS 24.301 §5.5.1.3.4.3).
+// result, LAI, VLR TMSI and, for an "EPS only" answer to a combined attach,
+// the EMM cause (TS 24.301 §5.5.1.3.4.3).
 func (s *Server) attachAcceptRegistration(ue *uecontext.Context, attachType uint8, smsState uecontext.SMSRegistrationState) (uint8, *uint8, *emm.LAI, *uint32, *uint8) {
 	if attachType != emm.AttachTypeCombinedEPSAndIMSI {
 		return emm.AttachTypeEPSOnly, nil, nil, nil, nil
@@ -1532,10 +1532,15 @@ func (s *Server) attachAcceptRegistration(ue *uecontext.Context, attachType uint
 		noAdditionalInfo := uint8(0)
 		return emm.AttachTypeCombinedEPSAndIMSI, &noAdditionalInfo, nil, nil, nil
 	}
+	// A combined attach accepted for EPS services only always carries the EMM
+	// cause (TS 24.301 §8.2.1.5), as the TAU Accept does. Without a CS domain
+	// and without SMS in MME it is #18: the UE then knows there is no 2G/3G
+	// service (§5.5.1.3.4.3). Without a cause the UE keeps trying (§5.5.1.3.6).
+	cause := uint8(emm.CauseCSDomainNotAvailable)
 	if s.sgsCfg.Enabled && failCause != 0 {
-		return emm.AttachTypeEPSOnly, nil, nil, nil, &failCause
+		cause = failCause
 	}
-	return emm.AttachTypeEPSOnly, nil, nil, nil, nil
+	return emm.AttachTypeEPSOnly, nil, nil, nil, &cause
 }
 
 // deferAttachAcceptForSGsLocationUpdate starts the SGs Location Update of a
