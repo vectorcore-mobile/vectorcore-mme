@@ -27,6 +27,12 @@ EPS-only Attach and applicable TAU ULRs include SMS-in-MME registration
 information. A successful ULA marks the UE SMS-registered. A registration
 rejection leaves the EPS procedure intact and prevents MO/MT SMS for that UE.
 
+With both `sgd.enabled` and `sgs.enabled` false, a combined Attach or TAU is
+answered "EPS only" with EMM cause #18, "CS domain not available" (TS 24.301
+§5.5.1.3.4.3, §8.2.1.5). This is the setting for a network without 2G/3G whose
+SMS goes over IMS: the UE is told that there is no CS domain. SMS over NAS is
+then not possible (§5.6.3.1).
+
 SGd application `16777313` is advertised only when enabled. Direct peer and
 DRA routing both use the existing Diameter capability selection. The SGd
 configuration deliberately has no peer, route, Destination-Host, or

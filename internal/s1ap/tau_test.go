@@ -187,7 +187,7 @@ func TestAttachAcceptRegistrationUsesPerUECompletedSGdOutcome(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv.sgdCfg = config.SGdConfig{Enabled: tc.sgdEnabled}
 			ue := uecontext.NewContext(1)
-			got, additional, lai, _, _ := srv.attachAcceptRegistration(ue, tc.attachType, tc.smsState)
+			got, additional, lai, _, cause := srv.attachAcceptRegistration(ue, tc.attachType, tc.smsState)
 			if got != tc.result {
 				t.Fatalf("result got %#x, want %#x", got, tc.result)
 			}
@@ -196,6 +196,11 @@ func TestAttachAcceptRegistrationUsesPerUECompletedSGdOutcome(t *testing.T) {
 			}
 			if lai != nil {
 				t.Fatalf("expected no LAI without a genuine SGs association, got %+v", lai)
+			}
+			// TS 24.301 §8.2.1.5: a cause only when the non-EPS part of a combined attach failed.
+			wantCause := tc.attachType == emm.AttachTypeCombinedEPSAndIMSI && tc.result == emm.AttachTypeEPSOnly
+			if (cause != nil) != wantCause || cause != nil && *cause != emm.CauseCSDomainNotAvailable {
+				t.Fatalf("EMM cause got %v, want #18 present=%t", cause, wantCause)
 			}
 		})
 	}
