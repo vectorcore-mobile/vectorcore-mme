@@ -56,4 +56,3 @@ func TestConvertLocationEstimateToGADRejectsUnsupportedShape(t *testing.T) {
 		t.Fatalf("got %v, want ErrUnsupportedGeographicalArea", err)
 	}
 }
-
