@@ -51,6 +51,12 @@ func (s *Server) handleInitialUEDetach(
 
 	realUE, gutiStr, ok := s.lookupUEBySTMSI(mmec, mtmsi)
 	if !ok {
+		// As for a TAU or Service Request: after an MME restart the UE is only
+		// in the persisted recovery record. Its sessions and its registration
+		// in the HSS still have to go.
+		realUE, ok = s.recoverUEFromStore(gutiStr)
+	}
+	if !ok {
 		fail("s1ap: InitialUE Detach: GUTI not found",
 			zap.String("lookup_guti", gutiStr),
 			zap.Uint8("mmec", mmec),
@@ -112,6 +118,18 @@ func (s *Server) handleInitialUEDetach(
 	}
 
 	realUE.Lock()
+	if detachClaimedLocked(realUE) {
+		// E.g. the implicit detach of a recovered UE whose timer had run out:
+		// it deletes the sessions and purges the UE itself.
+		state := realUE.EMMState
+		realUE.Unlock()
+		fail("s1ap: InitialUE Detach: UE already being detached", zap.Stringer("state", state))
+		return
+	}
+	// From here this detach owns the UE; an implicit detach that is about to
+	// run must not do the same again.
+	realUE.ImplicitDetachGeneration++
+	realUE.ImplicitDetachTimerActive = false
 	realUE.ENBS1APID = enbUEID
 	realUE.ENBGlobalID = enbAddr
 	if tai != nil {
