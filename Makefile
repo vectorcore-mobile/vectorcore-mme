@@ -53,8 +53,9 @@ fuzz:
 dev-ui:
 	cd web && npm run dev
 
+# web/dist stays: it is committed, and `make build` needs it. `make ui` replaces it.
 clean:
-	rm -rf bin/$(BINARY) web/dist/
+	rm -f bin/$(BINARY) bin/stressor
 
 install: build
 	install -d $(BINDIR)
