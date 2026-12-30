@@ -711,6 +711,8 @@ func (s *Server) handleInitialContextSetupFailure(remoteAddr string, p *pdu.PDU,
 		s.sendDeleteSession(ue)
 		s.ueManager.Remove(ue)
 	} else {
+		s.armReachabilityForIdle(ue, "initial-context-setup-failure") // stopped above
+		s.persistUERecoverySnapshot(ue, models.RecoveryStateDisconnected, "S1_RELEASED")
 		s.failDDNPagingIfPending(ue, "initial_context_setup_failure")
 		// For Service Request / active-flag TAU resume ICS failure: keep UE and S-GW session; UE stays in idle mode.
 		if isServiceRequestResumeStep(attachStep) {
@@ -868,6 +870,8 @@ func (s *Server) rollbackResumeICSOnErrorIndication(remoteAddr string, mmeUEID, 
 	ue.S1ReleaseENBID = 0
 	ue.S1ReleaseENBAddr = ""
 	ue.Unlock()
+	s.armReachabilityForIdle(ue, "resume-error-indication")
+	s.persistUERecoverySnapshot(ue, models.RecoveryStateDisconnected, "S1_RELEASED")
 	s.failDDNPagingIfPending(ue, "resume_error_indication")
 
 	logMsg := "s1ap: access resume failed; UE restored to ECM-IDLE"
