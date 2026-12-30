@@ -1127,7 +1127,7 @@ func (s *Server) processAttachComplete(ue *uecontext.Context, body []byte, log *
 			zap.Int("esm_container_len", len(attachComplete.ESMContainer)))
 	}
 
-	metrics.AttachedUEs.Inc()
+	s.ueManager.CountAttached(ue)
 	s.refreshReachability(ue, "attach-complete")
 	s.completeSGsTMSIReallocation(ue)
 	metrics.NASProceduresTotal.WithLabelValues("Attach", "complete").Inc()
@@ -1369,11 +1369,9 @@ func (s *Server) processDetach(ue *uecontext.Context, body []byte, log *zap.Logg
 	// PDNs (for example internet + IMS), so a single UE-level DSR is not enough.
 	s.sendDeleteSessionsForDetach(ue)
 
-	// Initiate UE context release; metrics.AttachedUEs.Dec() is called in
-	// handleUEContextReleaseComplete once the eNB confirms release, guarded by
-	// wasAttached — do not decrement here to avoid double-count. Deferred
-	// until the withheld Detach Accept above actually goes out, since the S1
-	// signalling connection is needed to deliver it.
+	// Initiate UE context release. Deferred until the withheld Detach Accept
+	// above actually goes out, since the S1 signalling connection is needed to
+	// deliver it.
 	if !waitForIMSIDetachAck {
 		s.sendDetachUEContextReleaseCommand(ue, enbAddr, mmeUEID, enbUEID)
 	}

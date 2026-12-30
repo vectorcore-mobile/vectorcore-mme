@@ -273,9 +273,7 @@ func (s *Server) finishInterMMETAU(ue *uecontext.Context, log *zap.Logger, s10Ad
 		log.Warn("s10: sendTAUAccept failed after context import", zap.Error(err))
 	}
 
-	// Count the imported UE. The old MME decremented AttachedUEs in HandleContextAcknowledge;
-	// we must increment here so the gauge stays accurate across the transfer.
-	metrics.AttachedUEs.Inc()
+	s.ueManager.CountAttached(ue)
 
 	// When no GUTI realloc is pending the UE is immediately registered; send EMM Information.
 	ue.Lock()
@@ -426,7 +424,6 @@ func (s *Server) HandleContextAcknowledge(mmeUEID uint32, cause uint8) {
 	enbAddr := ue.ENBGlobalID
 	enbUEID := ue.ENBS1APID
 	ecmState := ue.ECMState
-	wasAttached := ue.EMMState == emm.StateRegistered
 	imsi := ue.IMSI
 	ue.StopAllTimers()
 	// Zero SGWC_TEID so sendDeleteSession is a no-op if accidentally invoked.
@@ -448,9 +445,6 @@ func (s *Server) HandleContextAcknowledge(mmeUEID uint32, cause uint8) {
 	// Nor may the record bring the UE back after a restart: its session now
 	// belongs to the new MME.
 	s.persistUERecoverySnapshot(ue, models.RecoveryStateDetached, "TRANSFERRED")
-	if wasAttached {
-		metrics.AttachedUEs.Dec()
-	}
 }
 
 // extractGUTIFromTAURequest decodes the raw NAS PDU (TAU Request) and returns the old GUTI.

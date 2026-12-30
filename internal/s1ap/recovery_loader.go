@@ -124,6 +124,8 @@ func (s *Server) restoreUE(rec *models.UERecoveryRecord, sess *models.SessionRec
 		return nil, false
 	}
 
+	s.ueManager.CountAttached(ue)
+
 	// Before the timers: an overdue implicit detach sends its PUR at once.
 	s.selectHSSRoute(ue, rec.IMSI, "recovery")
 	return ue, true

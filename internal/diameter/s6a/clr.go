@@ -8,7 +8,6 @@ import (
 
 	"github.com/vectorcore/mme/internal/gateway"
 	"github.com/vectorcore/mme/internal/metrics"
-	"github.com/vectorcore/mme/internal/nas/emm"
 	"github.com/vectorcore/mme/internal/uecontext"
 )
 
@@ -52,7 +51,6 @@ func (h *Handlers) handleCLR(c diam.Conn, m *diam.Message) {
 		if ue, ok := h.ueManager.GetByIMSI(clr.UserName); ok {
 			ue.Lock()
 			mmeUEID := ue.MMEUES1APID
-			wasRegistered := ue.EMMState == emm.StateRegistered
 			ue.Unlock()
 			h.log.Info("s6a: CLR: UE found, triggering detach",
 				zap.String("imsi", clr.UserName),
@@ -62,9 +60,6 @@ func (h *Handlers) handleCLR(c diam.Conn, m *diam.Message) {
 				h.detachFn(ue)
 			}
 			h.ueManager.Remove(ue)
-			if wasRegistered {
-				metrics.AttachedUEs.Dec()
-			}
 		}
 	}
 }
@@ -156,7 +151,6 @@ func (h *Handlers) handleIDR(c diam.Conn, m *diam.Message) {
 	}
 	subscribedAPNs := append([]string(nil), ue.SubscriberAPNs...)
 	mmeUEID := ue.MMEUES1APID
-	wasRegistered := ue.EMMState == emm.StateRegistered
 	restricted := ue.LTEAccessRestricted()
 	ue.Unlock()
 	if len(apnUpdated) > 0 {
@@ -176,7 +170,4 @@ func (h *Handlers) handleIDR(c diam.Conn, m *diam.Message) {
 		h.detachFn(ue)
 	}
 	h.ueManager.Remove(ue)
-	if wasRegistered {
-		metrics.AttachedUEs.Dec()
-	}
 }

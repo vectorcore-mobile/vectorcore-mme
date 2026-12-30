@@ -506,6 +506,9 @@ type Context struct {
 	// Active timers
 	timers map[string]*time.Timer
 
+	// countedAttached is set while metrics.AttachedUEs includes this context.
+	countedAttached bool
+
 	// MME-side reachability state. These fields are protected by mu; generations
 	// make a queued time.AfterFunc harmless after refresh, removal, or ID reuse.
 	ReachabilityState                string

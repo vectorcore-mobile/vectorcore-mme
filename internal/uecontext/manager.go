@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/vectorcore/mme/internal/metrics"
 	"github.com/vectorcore/mme/internal/nas/emm"
 )
 
@@ -81,6 +82,17 @@ func (m *Manager) GetByGUTI(gutiStr string) (*Context, bool) {
 	return v.(*Context), true
 }
 
+// CountAttached adds a context to the metric of attached UEs, once. Remove
+// subtracts it. Callers MUST NOT hold ctx.mu.
+func (m *Manager) CountAttached(ctx *Context) {
+	ctx.mu.Lock()
+	defer ctx.mu.Unlock()
+	if _, live := m.byMMEID.Load(ctx.MMEUES1APID); live && !ctx.countedAttached {
+		ctx.countedAttached = true
+		metrics.AttachedUEs.Inc()
+	}
+}
+
 // Remove deletes a context and all its index entries.
 func (m *Manager) Remove(ctx *Context) {
 	m.byMMEID.Delete(ctx.MMEUES1APID)
@@ -93,6 +105,10 @@ func (m *Manager) Remove(ctx *Context) {
 	guti := ctx.GUTI
 	pendingOldGUTI := ctx.PendingOldGUTI
 	pendingGUTI := ctx.PendingGUTI
+	if ctx.countedAttached {
+		ctx.countedAttached = false
+		metrics.AttachedUEs.Dec()
+	}
 	ctx.mu.Unlock()
 	if imsi != "" {
 		m.deleteIMSIIfOwned(imsi, ctx)

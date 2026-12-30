@@ -1355,7 +1355,6 @@ func (s *Server) cleanupDetachedUE(mmeUEID uint32, reason string) {
 
 	s.cleanupUEOwnedSMS(ue)
 	s.ueManager.Remove(ue)
-	metrics.AttachedUEs.Dec()
 	s.persistUERecoverySnapshot(ue, models.RecoveryStateDetached, "DELETED")
 	s.log.Info("s1ap: detached UE context removed",
 		zap.Uint32("mme_ue_id", mmeUEID),

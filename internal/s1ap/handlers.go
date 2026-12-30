@@ -829,8 +829,6 @@ func (s *Server) Shutdown(ctx context.Context) {
 		}
 		ue.Lock()
 		mmeUEID := ue.MMEUES1APID
-		wasAttached := ue.EMMState == emm.StateRegistered ||
-			(ue.EMMState == emm.StateTrackingAreaUpdating && ue.SGWC_TEID != 0)
 		ue.StopAllTimers()
 		ue.Unlock()
 		s.ClearPendingLPP(mmeUEID)
@@ -838,9 +836,6 @@ func (s *Server) Shutdown(ctx context.Context) {
 
 		s.sendDeleteSession(ue)
 		s.ueManager.Remove(ue)
-		if wasAttached {
-			metrics.AttachedUEs.Dec()
-		}
 		drained++
 	}
 	s.log.Info("s1ap: graceful shutdown complete", zap.Int("drained", drained))
