@@ -51,6 +51,7 @@ func (s *Server) handleIdleTAUMessage(tempUE *uecontext.Context, tai *ies.TAI, n
 	remoteAddr := tempUE.ENBGlobalID
 	tempMmeUEID := tempUE.MMEUES1APID
 	enbUEID := tempUE.ENBS1APID
+	cell := servingCellLocked(tempUE)
 	tempUE.Unlock()
 
 	log := s.log.With(
@@ -222,6 +223,7 @@ func (s *Server) handleIdleTAUMessage(tempUE *uecontext.Context, tai *ies.TAI, n
 			ue.TAI = emmTAI
 			ue.IsNBIoT = s.isNBIoTTAI(tai.MCC, tai.MNC, tai.TAC)
 		}
+		cell.applyToLocked(ue)
 		if tauReq.UENetworkCapability != nil {
 			ue.UENetworkCapability = tauReq.UENetworkCapability
 		}
@@ -288,6 +290,7 @@ func (s *Server) handleIdleTAUMessage(tempUE *uecontext.Context, tai *ies.TAI, n
 		ue.TAI = emmTAI
 		ue.IsNBIoT = s.isNBIoTTAI(tai.MCC, tai.MNC, tai.TAC)
 	}
+	cell.applyToLocked(ue)
 	if tauReq.UENetworkCapability != nil {
 		ue.UENetworkCapability = tauReq.UENetworkCapability
 	}

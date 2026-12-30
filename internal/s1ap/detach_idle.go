@@ -22,6 +22,7 @@ func (s *Server) handleInitialUEDetach(
 	enbUEID := tempUE.ENBS1APID
 	enbAddr := tempUE.ENBGlobalID
 	tempMmeUEID := tempUE.MMEUES1APID
+	cell := servingCellLocked(tempUE)
 	tempUE.Unlock()
 
 	log := s.log.With(
@@ -114,13 +115,9 @@ func (s *Server) handleInitialUEDetach(
 	realUE.ENBS1APID = enbUEID
 	realUE.ENBGlobalID = enbAddr
 	if tai != nil {
-		plmnBytes, _ := ies.EncodePLMN(tai.MCC, tai.MNC)
-		t := emm.TAI{TAC: tai.TAC}
-		if len(plmnBytes) == 3 {
-			copy(t.PLMN[:], plmnBytes)
-		}
-		realUE.TAI = &t
+		realUE.TAI = emmTAIFromS1AP(tai)
 	}
+	cell.applyToLocked(realUE)
 	realUE.ULNASCount = security.NASCount(reconstructedCount)
 	realUE.SetECMState(emm.ECMConnected)
 	realUE.Unlock()

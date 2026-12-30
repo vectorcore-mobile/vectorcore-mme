@@ -576,6 +576,7 @@ func (s *Server) handleHandoverNotify(remoteAddr string, p *pdu.PDU, ieList []pd
 	)
 
 	metrics.HandoverTotal.WithLabelValues("execution", "attempt").Inc()
+	tai, ecgi := decodeTargetLocation(ieList, log)
 
 	ue, ok := s.ueManager.GetByMMEID(mmeUEID)
 	if !ok {
@@ -615,6 +616,7 @@ func (s *Server) handleHandoverNotify(remoteAddr string, p *pdu.PDU, ieList []pd
 
 	ue.ENBS1APID = tgtENBUEID
 	ue.ENBGlobalID = tgtAddr
+	s.applyS1APLocationToUELocked(ue, tai, ecgi)
 	applyPathSwitchBearersLocked(ue, switched)
 	markHONotAdmittedBearersLocked(ue, notAdmitted)
 	ue.HOState = uecontext.HOStateNone

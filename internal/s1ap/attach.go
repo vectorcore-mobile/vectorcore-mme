@@ -57,6 +57,52 @@ func (s *Server) applyS1APLocationToUELocked(ue *uecontext.Context, tai *ies.TAI
 	}
 }
 
+// servingCell is the E-UTRAN CGI of a UE context (ECGIPLMN and ECGIECI).
+type servingCell struct {
+	plmn [3]byte
+	eci  uint32
+}
+
+func servingCellLocked(ue *uecontext.Context) servingCell {
+	return servingCell{plmn: ue.ECGIPLMN, eci: ue.ECGIECI}
+}
+
+// applyToLocked makes c the serving cell of ue. The temporary context of an
+// Initial UE Message has the cell the UE came back on; it is given to the
+// retained context only once the NAS message is verified. An unknown cell
+// leaves the stored one.
+func (c servingCell) applyToLocked(ue *uecontext.Context) {
+	if c == (servingCell{}) {
+		return
+	}
+	ue.ECGIPLMN, ue.ECGIECI = c.plmn, c.eci
+}
+
+// decodeTargetLocation returns the TAI and E-UTRAN CGI of a Path Switch
+// Request or Handover Notify (TS 36.413 §9.1.5.8, §9.1.5.7). Both have
+// criticality "ignore": one that cannot be read is left out (nil).
+func decodeTargetLocation(ieList []pdu.ProtocolIE, log *zap.Logger) (tai *ies.TAI, ecgi *ies.ECGI) {
+	for _, ie := range ieList {
+		switch ie.ID {
+		case pdu.IETAI:
+			t, err := ies.DecodeTAI(normalizeInitialUEOrUplinkTAIValue(ie.Value))
+			if err != nil {
+				log.Warn("s1ap: TAI decode error, ignored", zap.String("raw", hex.EncodeToString(ie.Value)), zap.Error(err))
+				continue
+			}
+			tai = &t
+		case pdu.IECGI:
+			e, err := ies.DecodeECGI(normalizeInitialUEOrUplinkECGIValue(ie.Value))
+			if err != nil {
+				log.Warn("s1ap: ECGI decode error, ignored", zap.String("raw", hex.EncodeToString(ie.Value)), zap.Error(err))
+				continue
+			}
+			ecgi = &e
+		}
+	}
+	return tai, ecgi
+}
+
 func normalizeInitialUEOrUplinkTAIValue(data []byte) []byte {
 	// Some eNBs encode TAI as the APER SEQUENCE payload with an extra leading
 	// octet for "ext=0, iE-Extensions absent=0" before the semantic PLMN[3]+TAC[2].

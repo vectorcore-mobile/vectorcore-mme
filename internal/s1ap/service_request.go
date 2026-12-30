@@ -64,6 +64,7 @@ func (s *Server) handleServiceRequest(
 	enbUEID := tempUE.ENBS1APID
 	enbAddr := tempUE.ENBGlobalID
 	tempMmeUEID := tempUE.MMEUES1APID
+	cell := servingCellLocked(tempUE)
 	tempUE.Unlock()
 
 	log := s.log.With(
@@ -300,6 +301,7 @@ func (s *Server) handleServiceRequest(
 	if tai != nil {
 		realUE.TAI = emmTAIFromS1AP(tai)
 	}
+	cell.applyToLocked(realUE)
 	realUE.ULNASCount = security.NASCount(reconstructedCount)
 	realUE.SetEMMState(emm.StateServiceRequestInitiated)
 	realUE.AttachStep = uecontext.AttachStepWaitingICSRespSR
@@ -540,6 +542,7 @@ func (s *Server) resumeIdleUEFromInitialUE(
 	enbUEID := tempUE.ENBS1APID
 	enbAddr := tempUE.ENBGlobalID
 	tempMmeUEID := tempUE.MMEUES1APID
+	cell := servingCellLocked(tempUE)
 	tempUE.Unlock()
 
 	realUE.Lock()
@@ -593,6 +596,7 @@ func (s *Server) resumeIdleUEFromInitialUE(
 	if tai != nil {
 		realUE.TAI = emmTAIFromS1AP(tai)
 	}
+	cell.applyToLocked(realUE)
 	realUE.SetEMMState(emm.StateServiceRequestInitiated)
 	realUE.AttachStep = uecontext.AttachStepWaitingICSRespSR
 	realMmeUEID := realUE.MMEUES1APID

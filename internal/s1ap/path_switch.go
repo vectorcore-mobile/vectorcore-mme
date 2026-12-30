@@ -57,6 +57,7 @@ func (s *Server) handlePathSwitchRequest(remoteAddr string, p *pdu.PDU, ieList [
 	)
 
 	metrics.PathSwitchTotal.WithLabelValues("attempt").Inc()
+	tai, ecgi := decodeTargetLocation(ieList, log)
 
 	// Look up UE context.
 	ue, ok := s.ueManager.GetByMMEID(mmeUEID)
@@ -122,7 +123,7 @@ func (s *Server) handlePathSwitchRequest(remoteAddr string, p *pdu.PDU, ieList [
 	// One MBR per S-GW S11 session (TS 23.401 §5.5.1.1.2). The Ack is sent and
 	// the UE context switched only after every session has accepted.
 	s.sendSessionMBRs(mmeUEID, "pathswitch", mbrReqs, pathSwitchMBRTimeout, func(results []sessionMBRResult) {
-		s.finishPathSwitch(ue, remoteAddr, mmeUEID, enbUEID, uplinkBearers, results, log)
+		s.finishPathSwitch(ue, remoteAddr, mmeUEID, enbUEID, tai, ecgi, uplinkBearers, results, log)
 	})
 }
 
@@ -133,7 +134,7 @@ var pathSwitchMBRTimeout = 5 * time.Second
 // finishPathSwitch runs once every session MBR has an outcome. Any failure
 // sends Path Switch Request Failure and leaves the UE context untouched;
 // sessions that did accept are not rolled back.
-func (s *Server) finishPathSwitch(ue *uecontext.Context, remoteAddr string, mmeUEID, enbUEID uint32, uplinkBearers []pathSwitchBearer, results []sessionMBRResult, log *zap.Logger) {
+func (s *Server) finishPathSwitch(ue *uecontext.Context, remoteAddr string, mmeUEID, enbUEID uint32, tai *ies.TAI, ecgi *ies.ECGI, uplinkBearers []pathSwitchBearer, results []sessionMBRResult, log *zap.Logger) {
 	defer s.pathSwitchInFlight.Delete(mmeUEID)
 
 	failed := 0
@@ -187,6 +188,7 @@ func (s *Server) finishPathSwitch(ue *uecontext.Context, remoteAddr string, mmeU
 	}
 	ue.ENBS1APID = enbUEID
 	ue.ENBGlobalID = remoteAddr
+	s.applyS1APLocationToUELocked(ue, tai, ecgi)
 	// Established bearers the target eNB left out of the switched list have
 	// no radio bearer there (TS 23.401 §5.5.1.1.2): they are released below.
 	switchedSet := make(map[uint8]bool, len(uplinkBearers))

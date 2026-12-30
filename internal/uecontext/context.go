@@ -351,7 +351,9 @@ type Context struct {
 	// evidence — see WBEUTRANExceptLTEMNotAllowed enforcement.
 	UECapabilityReported bool
 
-	// ECGI from Initial UE Message (for ULI IE in GTPv2 CSR)
+	// Last known E-UTRAN CGI, from every S1AP message that carries one the MME
+	// reads (Initial UE Message, Uplink NAS Transport, Path Switch Request,
+	// Handover Notify)
 	ECGIPLMN [3]byte
 	ECGIECI  uint32 // 28-bit E-UTRAN Cell Identifier
 
