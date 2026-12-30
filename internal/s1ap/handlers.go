@@ -772,8 +772,9 @@ func (s *Server) handleDisconnect(remoteAddr string) {
 				zap.String("ecm_state", emm.ECMIdle.String()),
 				zap.String("delete_reason", "s1_only_disconnect"),
 				zap.Bool("s11_delete_required", false))
-			s.persistUERecoverySnapshot(ue, models.RecoveryStateDisconnected, "ENB_DISCONNECT")
+			// Timer first: the record holds its deadline.
 			s.armReachabilityForIdle(ue, "enb-disconnect")
+			s.persistUERecoverySnapshot(ue, models.RecoveryStateDisconnected, "ENB_DISCONNECT")
 			s.settleDeferredDDNPaging(ue, "enb-disconnect")
 			preserved++
 			continue

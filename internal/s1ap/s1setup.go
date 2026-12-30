@@ -474,8 +474,9 @@ func (s *Server) handleENBReset(remoteAddr string) {
 				zap.String("ecm_state", emm.ECMIdle.String()),
 				zap.String("delete_reason", "s1_reset"),
 				zap.Bool("s11_delete_required", false))
-			s.persistUERecoverySnapshot(ue, models.RecoveryStateDisconnected, "ENB_RESET")
+			// Timer first: the record holds its deadline.
 			s.armReachabilityForIdle(ue, "enb-reset")
+			s.persistUERecoverySnapshot(ue, models.RecoveryStateDisconnected, "ENB_RESET")
 			s.settleDeferredDDNPaging(ue, "enb-reset")
 			s.failCreateBearersWaitingForLinkedBearer(ue, 94, "s1_reset")
 			preserved++

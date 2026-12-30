@@ -289,8 +289,9 @@ func (s *Server) handleUEContextReleaseComplete(remoteAddr string, p *pdu.PDU, i
 		s.terminateIncompleteIMSActivationForS1Release(ue)
 		s.failCreateBearersWaitingForLinkedBearer(ue, gtpv2.CauseRequestRejected, "ue_ecm_idle")
 
-		s.persistUERecoverySnapshot(ue, models.RecoveryStateDisconnected, "S1_RELEASED")
+		// Timer first: the record holds its deadline.
 		s.armReachabilityForIdle(ue, "ue-context-release-complete")
+		s.persistUERecoverySnapshot(ue, models.RecoveryStateDisconnected, "S1_RELEASED")
 		return
 
 	case emm.StateDeregisteredInitiated:
