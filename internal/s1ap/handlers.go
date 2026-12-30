@@ -400,6 +400,8 @@ func (s *Server) HandleNetworkDetach(ue *uecontext.Context) {
 		})
 	}
 	s.sendDeleteSession(ue)
+	// The caller removes the context: the record must not bring it back.
+	s.persistUERecoverySnapshot(ue, models.RecoveryStateDetached, "DELETED")
 }
 
 // Start starts the SCTP listener. Blocking — returns only on fatal error.

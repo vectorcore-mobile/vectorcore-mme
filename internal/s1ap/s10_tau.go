@@ -445,6 +445,9 @@ func (s *Server) HandleContextAcknowledge(mmeUEID uint32, cause uint8) {
 	// Remove from all manager indexes. Do NOT send a Delete Session Request —
 	// the S11 bearer is transferred to the new MME, not torn down.
 	s.ueManager.Remove(ue)
+	// Nor may the record bring the UE back after a restart: its session now
+	// belongs to the new MME.
+	s.persistUERecoverySnapshot(ue, models.RecoveryStateDetached, "TRANSFERRED")
 	if wasAttached {
 		metrics.AttachedUEs.Dec()
 	}
