@@ -81,10 +81,10 @@ type BearerInfo struct {
 // NoopS6aClient is retained for unit tests. Runtime MME always starts S6a.
 type NoopS6aClient struct{}
 
-func (NoopS6aClient) SendAIR(_ string, _ [3]byte, _ uint32) error { return nil }
-func (NoopS6aClient) SendULR(_ string, _ [3]byte, _ uint32) error { return nil }
-func (NoopS6aClient) SendPUR(_ string) error                      { return nil }
-func (NoopS6aClient) AbortSLgPositioning(_ uint32)                {}
+func (NoopS6aClient) SendAIR(_ string, _ [3]byte, _ uint32) error                        { return nil }
+func (NoopS6aClient) SendULR(_ string, _ [3]byte, _ uint32) error                        { return nil }
+func (NoopS6aClient) SendPUR(_ string, _ *emm.GUTI, _ uecontext.LastKnownLocation) error { return nil }
+func (NoopS6aClient) AbortSLgPositioning(_ uint32)                                       {}
 
 // NoopS11Client is retained for unit tests. Runtime MME always starts S11.
 type NoopS11Client struct{}
@@ -245,6 +245,7 @@ type Server struct {
 	pendingERABModificationInds    sync.Map // string correlationID -> *pendingERABModificationIndication
 	pendingSessionMBRs             sync.Map // string correlationID -> *sessionMBRTransaction
 	pathSwitchInFlight             sync.Map // uint32 mmeUEID -> struct{}
+	pgwFallbacks                   sync.Map // uint32 mmeUEID -> *pgwFallback (outstanding CSR to a dynamic HSS PGW)
 	pwsTransactions                sync.Map // string -> *pwsTransaction
 	pwsTransactionMu               sync.Mutex
 	pwsTransactionBases            map[string]struct{} // in-flight CBC/procedure/warning identities
@@ -399,6 +400,8 @@ func (s *Server) HandleNetworkDetach(ue *uecontext.Context) {
 		})
 	}
 	s.sendDeleteSession(ue)
+	// The caller removes the context: the record must not bring it back.
+	s.persistUERecoverySnapshot(ue, models.RecoveryStateDetached, "DELETED")
 }
 
 // Start starts the SCTP listener. Blocking — returns only on fatal error.
@@ -769,8 +772,9 @@ func (s *Server) handleDisconnect(remoteAddr string) {
 				zap.String("ecm_state", emm.ECMIdle.String()),
 				zap.String("delete_reason", "s1_only_disconnect"),
 				zap.Bool("s11_delete_required", false))
-			s.persistUERecoverySnapshot(ue, models.RecoveryStateDisconnected, "ENB_DISCONNECT")
+			// Timer first: the record holds its deadline.
 			s.armReachabilityForIdle(ue, "enb-disconnect")
+			s.persistUERecoverySnapshot(ue, models.RecoveryStateDisconnected, "ENB_DISCONNECT")
 			s.settleDeferredDDNPaging(ue, "enb-disconnect")
 			preserved++
 			continue
@@ -825,8 +829,6 @@ func (s *Server) Shutdown(ctx context.Context) {
 		}
 		ue.Lock()
 		mmeUEID := ue.MMEUES1APID
-		wasAttached := ue.EMMState == emm.StateRegistered ||
-			(ue.EMMState == emm.StateTrackingAreaUpdating && ue.SGWC_TEID != 0)
 		ue.StopAllTimers()
 		ue.Unlock()
 		s.ClearPendingLPP(mmeUEID)
@@ -834,9 +836,6 @@ func (s *Server) Shutdown(ctx context.Context) {
 
 		s.sendDeleteSession(ue)
 		s.ueManager.Remove(ue)
-		if wasAttached {
-			metrics.AttachedUEs.Dec()
-		}
 		drained++
 	}
 	s.log.Info("s1ap: graceful shutdown complete", zap.Int("drained", drained))

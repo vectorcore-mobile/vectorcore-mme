@@ -88,7 +88,9 @@ func (c *capturingS6a) SendULR(imsi string, _ [3]byte, mmeUEID uint32) error {
 	}{imsi, mmeUEID}
 	return c.err
 }
-func (c *capturingS6a) SendPUR(_ string) error { return nil }
+func (c *capturingS6a) SendPUR(_ string, _ *emm.GUTI, _ uecontext.LastKnownLocation) error {
+	return nil
+}
 func (c *capturingS6a) AbortSLgPositioning(mmeUEID uint32) {
 	select {
 	case c.abortCalls <- mmeUEID:
@@ -242,6 +244,32 @@ func TestResolveOldMME_MMEGIFilter(t *testing.T) {
 	}
 }
 
+// The PLMN octets are those of a GUTI, TS 24.301 §9.9.3.12.
+func TestResolveOldMME_PLMNFilter(t *testing.T) {
+	srv := &Server{
+		log: zap.NewNop(),
+		s10Cfg: config.S10Config{Peers: []config.PeerMMEConfig{
+			{MCC: "001", MNC: "01", MMEC: 3, Address: "two-digit"},
+			{MCC: "311", MNC: "435", MMEC: 3, Address: "three-digit"},
+			{MCC: "311", MNC: "543", MMEC: 3, Address: "other digit order"},
+		}},
+	}
+	for _, tc := range []struct {
+		plmn [3]byte
+		want string
+	}{
+		{[3]byte{0x00, 0xF1, 0x10}, "two-digit"},
+		{[3]byte{0x13, 0x51, 0x34}, "three-digit"},
+		{[3]byte{0x13, 0x31, 0x45}, "other digit order"},
+		{[3]byte{0x13, 0x01, 0x62}, ""},
+	} {
+		addr, ok := srv.resolveOldMME(&emm.GUTI{PLMN: tc.plmn, MMEC: 3})
+		if addr != tc.want || ok != (tc.want != "") {
+			t.Errorf("PLMN %x: peer %q, %v, want %q", tc.plmn, addr, ok, tc.want)
+		}
+	}
+}
+
 // ── handleInterMMETAU / importContextAndContinueTAU ──────────────────────────
 
 // TestInterMMETAU_SuccessNoopS6a verifies the full new-MME path with the S6a test fake:
@@ -321,6 +349,33 @@ func TestInterMMETAU_SuccessNoopS6a(t *testing.T) {
 		}
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("expected MBR sent, got none")
+	}
+}
+
+// TestInterMMETAU_KeepsGUTIOfOtherUEs verifies that the imported UE does not take
+// over the GUTI of a UE that got a low M-TMSI, the ones a counter gives first
+// after a restart.
+func TestInterMMETAU_KeepsGUTIOfOtherUEs(t *testing.T) {
+	srv := newS10TAUServer(newMockS10(), NoopS6aClient{}, newCapturingS11())
+	others := map[string]*uecontext.Context{}
+	for mtmsi := uint32(1); mtmsi <= 16; mtmsi++ {
+		guti := &emm.GUTI{PLMN: [3]byte{0x00, 0xF1, 0x10}, MMEGI: 1, MMEC: 1, MTMSI: mtmsi}
+		other := srv.ueManager.Allocate()
+		srv.ueManager.UpdateGUTI(other, guti)
+		others[uecontext.SerialiseGUTI(guti)] = other
+	}
+
+	tempUE := addTempUE(srv, "192.168.0.9:36412", 1009)
+	tai := &s1apies.TAI{MCC: "001", MNC: "01", TAC: 1}
+	srv.importContextAndContinueTAU(tempUE, tai, "10.0.0.2:2124", sampleContextResponse(), srv.log)
+
+	if ue, ok := srv.ueManager.GetByIMSI("001010123456789"); !ok || ue != tempUE {
+		t.Fatal("UE not imported")
+	}
+	for key, other := range others {
+		if got, ok := srv.ueManager.GetByGUTI(key); !ok || got != other {
+			t.Errorf("GUTI %s no longer finds its UE", key)
+		}
 	}
 }
 

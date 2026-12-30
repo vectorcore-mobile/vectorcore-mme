@@ -200,6 +200,13 @@ type GatewaySelectionSGWConfig struct {
 type GatewaySelectionPGWConfig struct {
 	PGWAddress      string `yaml:"pgw_address"`
 	PreferS6AStatic bool   `yaml:"prefer_s6a_static"`
+	// HandoverRequiresSubscribedPGW rejects a handover PDN connection
+	// (request type "handover", non-3GPP access → E-UTRAN) with ESM cause #54
+	// when the HSS provided no PDN GW for the APN (TS 23.401 §4.3.8.1,
+	// TS 24.301 §6.5.1.6 b). When false, the MME falls back to normal PGW
+	// selection and still sends Handover Indication. Leave false until the
+	// HSS/AAA reliably provide the Wi-Fi PGW (ULA/IDR MIP6-Agent-Info).
+	HandoverRequiresSubscribedPGW bool `yaml:"handover_requires_subscribed_pgw"`
 }
 
 type NFConfig struct {
@@ -407,9 +414,12 @@ func (p *DiameterPeerConfig) UnmarshalYAML(value *yaml.Node) error {
 }
 
 type S6aConfig struct {
-	SendPUROnDetach bool         `yaml:"send_pur_on_detach"`
-	AIR             S6aAIRConfig `yaml:"air"`
-	ULR             S6aULRConfig `yaml:"ulr"`
+	SendPUROnDetach bool `yaml:"send_pur_on_detach"`
+	// MTMSIFreezeTime is how long the M-TMSI of a purged UE is not allocated
+	// again if the HSS sets "freeze M-TMSI" in the PUA. 0: not frozen.
+	MTMSIFreezeTime time.Duration `yaml:"mtmsi_freeze_time"`
+	AIR             S6aAIRConfig  `yaml:"air"`
+	ULR             S6aULRConfig  `yaml:"ulr"`
 }
 
 type S6aAIRConfig struct {
@@ -425,7 +435,7 @@ type S6aULRConfig struct {
 // instance owns its own database file; there is no shared/networked mode
 // (inter-MME context transfer is handled by S10, not a shared store).
 type DatabaseConfig struct {
-	Mode            string `yaml:"mode"` // memory | persistent
+	Mode            string `yaml:"mode"`     // memory | persistent
 	Database        string `yaml:"database"` // SQLite file path
 	MaxOpenConns    int    `yaml:"pool_size"`
 	MaxIdleConns    int    `yaml:"pool_idle"`
@@ -471,6 +481,7 @@ func Load(path string) (*Config, error) {
 		},
 		S6a: S6aConfig{
 			SendPUROnDetach: true,
+			MTMSIFreezeTime: 24 * time.Hour,
 			AIR: S6aAIRConfig{
 				RequestedVectors:           1,
 				ImmediateResponsePreferred: true,
@@ -704,6 +715,9 @@ func Load(path string) (*Config, error) {
 				}
 			}
 		}
+	}
+	if cfg.S6a.MTMSIFreezeTime < 0 {
+		return nil, fmt.Errorf("config: s6a.mtmsi_freeze_time must not be negative")
 	}
 	if cfg.S6a.AIR.RequestedVectors == 0 {
 		return nil, fmt.Errorf("config: s6a.air.requested_vectors must be greater than 0")

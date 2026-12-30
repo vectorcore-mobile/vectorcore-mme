@@ -9,16 +9,16 @@ import (
 // ReleaseAccessBearersRequest holds the parameters for a GTPv2-C Release Access
 // Bearers Request (TS 29.274 §7.2.70).
 type ReleaseAccessBearersRequest struct {
-	SGWAddress      string
-	SGWC_TEID       uint32
-	OriginatingNode uint8
-	MMES11TEID      uint32
-	MMES11IP        net.IP
-	APN             string
-	DefaultEBI      uint8
-	SessionState    string
+	SGWAddress       string
+	SGWC_TEID        uint32
+	OriginatingNode  uint8
+	MMES11TEID       uint32
+	MMES11IP         net.IP
+	APN              string
+	DefaultEBI       uint8
+	SessionState     string
 	LastS11Procedure string
-	TransactionID   string
+	TransactionID    string
 }
 
 // ReleaseAccessBearersResponse holds the decoded fields from a GTPv2-C Release

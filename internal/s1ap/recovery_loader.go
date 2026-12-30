@@ -2,7 +2,9 @@ package s1ap
 
 import (
 	"context"
+	"encoding/hex"
 	"net"
+	"strconv"
 	"time"
 
 	"go.uber.org/zap"
@@ -11,14 +13,15 @@ import (
 	"github.com/vectorcore/mme/internal/nas/emm"
 	"github.com/vectorcore/mme/internal/nas/security"
 	"github.com/vectorcore/mme/internal/repository"
+	"github.com/vectorcore/mme/internal/s1ap/ies"
 	"github.com/vectorcore/mme/internal/uecontext"
 )
 
 // recoverUEFromStore is the lazy recovery loader: it is called only after an
-// in-memory GUTI lookup misses, which after a restart is the normal case for
-// every UE that was MM-REGISTERED / ECM-IDLE before the process restarted.
-// It rehydrates just enough of the persisted snapshot to let the TAU or
-// Service Request that triggered the lookup be evaluated against a real
+// in-memory GUTI lookup misses. RestoreUEsAfterRestart normally has restored
+// all UEs before, so this is the fallback for one that it could not. It
+// rehydrates just enough of the persisted snapshot to let the TAU or Service
+// Request that triggered the lookup be evaluated against a real
 // context instead of forcing a full re-attach: identity, NAS security
 // context, and reachability timers. Data-plane bearer state (SGW/eNB U-plane
 // TEIDs) is deliberately left unset — those bindings do not survive an MME
@@ -43,10 +46,29 @@ func (s *Server) recoverUEFromStore(gutiStr string) (*uecontext.Context, bool) {
 		}
 		return nil, false
 	}
-	if !recoveryEligible(rec.RecoveryState) {
+	var sess *models.SessionRecoveryRecord
+	if sessions, err := s.store.ListSessionRecoveryRecords(ctx, rec.IMSI); err != nil {
+		s.log.Warn("s1ap: failed to load session recovery records", zap.String("imsi", rec.IMSI), zap.Error(err))
+	} else if len(sessions) > 0 {
+		sess = &sessions[0] // most recently updated, per store ordering
+	}
+
+	ue, ok := s.restoreUE(rec, sess)
+	if !ok {
 		return nil, false
 	}
-	if rec.IMSI == "" {
+	s.RestoreReachability(ue, *rec)
+
+	s.log.Info("s1ap: recovered UE context from persisted store",
+		zap.Uint32("mme_ue_id", ue.MMEUES1APID), zap.String("imsi", rec.IMSI), zap.String("guti", gutiStr),
+		zap.String("recovery_state", rec.RecoveryState))
+	return ue, true
+}
+
+// restoreUE builds and registers the context of a persisted UE, without its
+// reachability timers. sess may be nil.
+func (s *Server) restoreUE(rec *models.UERecoveryRecord, sess *models.SessionRecoveryRecord) (*uecontext.Context, bool) {
+	if !recoveryEligible(rec.RecoveryState) || rec.IMSI == "" {
 		return nil, false
 	}
 	if _, ok := s.ueManager.GetByIMSI(rec.IMSI); ok {
@@ -58,13 +80,6 @@ func (s *Server) recoverUEFromStore(gutiStr string) (*uecontext.Context, bool) {
 	if err != nil {
 		s.log.Warn("s1ap: recovery record has unparsable GUTI", zap.String("imsi", rec.IMSI), zap.Error(err))
 		return nil, false
-	}
-
-	var sess *models.SessionRecoveryRecord
-	if sessions, err := s.store.ListSessionRecoveryRecords(ctx, rec.IMSI); err != nil {
-		s.log.Warn("s1ap: failed to load session recovery records", zap.String("imsi", rec.IMSI), zap.Error(err))
-	} else if len(sessions) > 0 {
-		sess = &sessions[0] // most recently updated, per store ordering
 	}
 
 	ue := s.ueManager.Allocate()
@@ -96,9 +111,9 @@ func (s *Server) recoverUEFromStore(gutiStr string) (*uecontext.Context, bool) {
 			ue.UEIPv4 = ip
 		}
 	}
+	s.restoreLocationLocked(ue, rec, guti)
 	ue.SetEMMState(emm.StateRegistered)
 	ue.SetECMState(emm.ECMIdle)
-	mmeID := ue.MMEUES1APID
 	ue.Unlock()
 
 	s.ueManager.Register(ue)
@@ -109,12 +124,51 @@ func (s *Server) recoverUEFromStore(gutiStr string) (*uecontext.Context, bool) {
 		return nil, false
 	}
 
-	s.RestoreReachability(ue, *rec)
+	s.ueManager.CountAttached(ue)
 
-	s.log.Info("s1ap: recovered UE context from persisted store",
-		zap.Uint32("mme_ue_id", mmeID), zap.String("imsi", rec.IMSI), zap.String("guti", gutiStr),
-		zap.String("recovery_state", rec.RecoveryState))
+	// Before the timers: an overdue implicit detach sends its PUR at once.
+	s.selectHSSRoute(ue, rec.IMSI, "recovery")
 	return ue, true
+}
+
+// restoreLocationLocked restores the last known TAI, cell and time of contact.
+// The Purge-UE-Request reports them, and the serving PLMN is needed to select
+// the HSS.
+func (s *Server) restoreLocationLocked(ue *uecontext.Context, rec *models.UERecoveryRecord, guti *emm.GUTI) {
+	var tai *ies.TAI
+	if rec.TAIMCC != "" && rec.TAIMNC != "" {
+		tai = &ies.TAI{MCC: rec.TAIMCC, MNC: rec.TAIMNC, TAC: rec.TAC}
+		// Records of MME 1.6.0 and before have the digits of a 3-digit MNC in
+		// the wrong order (435 as 543), in the GUTI fields as well.
+		if _, mnc, err := decodeNASPLMN(guti.PLMN); err == nil && rec.GUTIMNC != "" && rec.GUTIMNC != mnc && len(tai.MNC) == 3 {
+			tai.MNC = tai.MNC[1:] + tai.MNC[:1]
+		}
+	}
+	s.applyS1APLocationToUELocked(ue, tai, nil)
+	if cell, ok := parseRecoveryECGI(rec.ECGI); ok {
+		cell.applyToLocked(ue)
+	}
+	if rec.LastReachabilityRefresh != nil {
+		ue.LastReachabilityRefresh = rec.LastReachabilityRefresh.UTC()
+		ue.LastReachabilityReason = rec.LastReachabilityReason
+	}
+}
+
+// parseRecoveryECGI parses the ECGI of a recovery record: 6 hex digits of PLMN
+// and 7 of E-UTRAN cell identity.
+func parseRecoveryECGI(s string) (servingCell, bool) {
+	if len(s) != 13 {
+		return servingCell{}, false
+	}
+	plmnOctets, err := hex.DecodeString(s[:6])
+	if err != nil {
+		return servingCell{}, false
+	}
+	eci, err := strconv.ParseUint(s[6:], 16, 28)
+	if err != nil {
+		return servingCell{}, false
+	}
+	return servingCell{plmn: [3]byte(plmnOctets), eci: uint32(eci)}, true
 }
 
 func recoveryEligible(state string) bool {

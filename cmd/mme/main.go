@@ -190,6 +190,8 @@ func main() {
 		}
 	}
 
+	// Before the first eNB can connect.
+	s1apSrv.RestoreUEsAfterRestart()
 	go func() { errCh <- s1apSrv.Start() }()
 	var sbcapSrv *sbcap.Server
 	if cfg.SBcAP.Enabled {

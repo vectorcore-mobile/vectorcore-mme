@@ -381,6 +381,7 @@ func (s *Server) handlePartialENBReset(remoteAddr string, items []resetConnectio
 		outcome, action := "not_found", "none"
 		var resolvedMME, resolvedENB uint32
 		var generation uint64
+		registered := false
 		if candidate != nil {
 			candidate.Lock()
 			resolvedMME, resolvedENB, generation = candidate.MMEUES1APID, candidate.ENBS1APID, candidate.S1BindingGeneration
@@ -401,6 +402,9 @@ func (s *Server) handlePartialENBReset(remoteAddr string, items []resetConnectio
 				candidate.S1BindingState = uecontext.S1BindingReleased
 				candidate.ENBU_TEID, candidate.ENBU_IP = 0, nil
 				s.invalidateASSecuritySnapshotLocked(candidate)
+				registered = candidate.EMMState == emm.StateRegistered ||
+					candidate.EMMState == emm.StateTrackingAreaUpdating ||
+					candidate.EMMState == emm.StateServiceRequestInitiated
 			} else {
 				obsolete := candidate.TakeObsoleteS1Release(func(rel *uecontext.ObsoleteS1BindingRelease) bool {
 					return rel.ENBAddr == remoteAddr &&
@@ -414,6 +418,11 @@ func (s *Server) handlePartialENBReset(remoteAddr string, items []resetConnectio
 				}
 			}
 			candidate.Unlock()
+			if registered {
+				// Timer first: the record holds its deadline.
+				s.armReachabilityForIdle(candidate, "enb-partial-reset")
+				s.persistUERecoverySnapshot(candidate, models.RecoveryStateDisconnected, "ENB_RESET")
+			}
 			if action == "clear_s1_binding" {
 				s.settleDeferredDDNPaging(candidate, "enb-partial-reset")
 			}
@@ -474,8 +483,9 @@ func (s *Server) handleENBReset(remoteAddr string) {
 				zap.String("ecm_state", emm.ECMIdle.String()),
 				zap.String("delete_reason", "s1_reset"),
 				zap.Bool("s11_delete_required", false))
-			s.persistUERecoverySnapshot(ue, models.RecoveryStateDisconnected, "ENB_RESET")
+			// Timer first: the record holds its deadline.
 			s.armReachabilityForIdle(ue, "enb-reset")
+			s.persistUERecoverySnapshot(ue, models.RecoveryStateDisconnected, "ENB_RESET")
 			s.settleDeferredDDNPaging(ue, "enb-reset")
 			s.failCreateBearersWaitingForLinkedBearer(ue, 94, "s1_reset")
 			preserved++

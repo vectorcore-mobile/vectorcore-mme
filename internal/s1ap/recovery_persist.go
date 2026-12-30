@@ -10,7 +10,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/vectorcore/mme/internal/models"
-	"github.com/vectorcore/mme/internal/s1ap/ies"
+	"github.com/vectorcore/mme/internal/nas/emm"
 	"github.com/vectorcore/mme/internal/uecontext"
 )
 
@@ -68,7 +68,9 @@ func (s *Server) buildRecoveryRecordsLocked(ue *uecontext.Context, recoveryState
 		TerminalCleanupActive:  ue.ImplicitDetachCleanupStarted,
 		ReachabilityGeneration: ue.MobileReachableGeneration,
 	}
-	if !ue.MobileReachableDeadline.IsZero() {
+	// The timer does not run while the UE is connected; the deadline is then
+	// that of an earlier idle period.
+	if !ue.MobileReachableDeadline.IsZero() && ue.ECMState != emm.ECMConnected {
 		v := ue.MobileReachableDeadline
 		rec.MobileReachableDeadline = &v
 	}
@@ -140,8 +142,10 @@ func (s *Server) buildRecoveryRecordsLocked(ue *uecontext.Context, recoveryState
 	return rec, sess
 }
 
+// decodePLMNFields returns the MCC and MNC of a PLMN in NAS coding, as in
+// ue.GUTI and ue.TAI.
 func decodePLMNFields(plmn [3]byte) (string, string) {
-	mcc, mnc, err := ies.DecodePLMN(plmn[:])
+	mcc, mnc, err := decodeNASPLMN(plmn)
 	if err != nil {
 		return hex.EncodeToString(plmn[:]), ""
 	}

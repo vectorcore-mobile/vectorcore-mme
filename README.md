@@ -29,8 +29,8 @@ LTE Mobility Management Entity (MME) written in Go. Part of the [VectorCore](htt
 - N26 interface - MME to AMF GTP-C
 ## Requirements
 
-- Go 1.22+
-- Node.js 18+ (for the web UI)
+- Go 1.26+
+- Node.js 20+ (for the web UI)
 - Linux kernel with SCTP support (`sctp` module or built-in)
 - SQLite (used for the UE/session recovery store)
 
@@ -44,11 +44,16 @@ make clean
 # Build UI + binary
 make 
 
-# Run tests
+# Formatting, go vet and all tests with race detection, as in CI
 make test
+
+# Fuzz tests of the decoders (about 5 minutes; weekly in CI)
+make fuzz
 ```
 
 The binary is written to `bin/mme`.
+
+The build uses the npm modules of `web/package-lock.json`. To update them, run `make update-ui`, check the UI, and commit `web/package-lock.json` and `web/dist`. It stays within the version ranges of `web/package.json` and lists the known vulnerabilities that are left.
 
 ## Run
 

@@ -2,6 +2,9 @@ package s1ap
 
 import (
 	"fmt"
+	"time"
+
+	"go.uber.org/zap"
 
 	"github.com/vectorcore/mme/internal/nas/emm"
 	"github.com/vectorcore/mme/internal/plmn"
@@ -75,6 +78,17 @@ func (s *Server) classifyRoaming(ue *uecontext.Context, imsi string) error {
 	return nil
 }
 
+// selectHSSRoute sets the roaming state and HSS route of a UE that did not
+// attach here (restored after a restart, or imported from another MME). It
+// does not decide on admission: on an error the UE is kept as it is, without a
+// route.
+func (s *Server) selectHSSRoute(ue *uecontext.Context, imsi, origin string) {
+	if err := s.classifyRoaming(ue, imsi); err != nil {
+		s.log.Warn("s6a: no HSS route for UE that did not attach here",
+			zap.String("imsi", imsi), zap.String("origin", origin), zap.Error(err))
+	}
+}
+
 func (s *Server) routedS6aRequest(ue *uecontext.Context) (roaming.S6aRequest, bool) {
 	ue.Lock()
 	defer ue.Unlock()
@@ -88,7 +102,7 @@ func (s *Server) routedS6aRequest(ue *uecontext.Context) (roaming.S6aRequest, bo
 type routedS6aClient interface {
 	SendAIRToHSS(roaming.S6aRequest, uint32) error
 	SendULRToHSS(roaming.S6aRequest, uint32) error
-	SendPURToHSS(roaming.S6aRequest) error
+	SendPURToHSS(roaming.S6aRequest, *emm.GUTI, uecontext.LastKnownLocation) error
 }
 
 func (s *Server) sendAIRForUE(ue *uecontext.Context) error {
@@ -184,11 +198,25 @@ func (s *Server) sendULRForUE(ue *uecontext.Context) error {
 
 func (s *Server) sendPURForUE(ue *uecontext.Context) {
 	req, ok := s.routedS6aRequest(ue)
+	// Copied here: the context changes and goes away while the PUR is sent.
+	ue.Lock()
+	loc := ue.LastKnownLocationLocked(time.Now())
+	var guti *emm.GUTI
+	if ue.GUTI != nil {
+		g := *ue.GUTI
+		guti = &g
+	}
+	ue.Unlock()
 	if routed, okRouted := s.s6a.(routedS6aClient); okRouted && ok {
-		go routed.SendPURToHSS(req)
+		go routed.SendPURToHSS(req, guti, loc)
 		return
 	}
 	if ok {
-		go s.s6a.SendPUR(req.SubscriberIMSI)
+		go s.s6a.SendPUR(req.SubscriberIMSI, guti, loc)
+		return
 	}
+	ue.Lock()
+	imsi := ue.IMSI
+	ue.Unlock()
+	s.log.Warn("s6a: PUR not sent, no HSS route; the HSS keeps this MME as serving", zap.String("imsi", imsi))
 }

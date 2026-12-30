@@ -34,11 +34,17 @@ func NewGUTIAllocator(mcc, mnc string, mmegi uint16, mmec uint8) (*GUTIAllocator
 	return a, nil
 }
 
+// validMTMSI reports whether an M-TMSI may be allocated. TS 23.003 §2.4: "The
+// network shall not allocate a TMSI with all 32 bits equal to 1", which means
+// "no valid TMSI" on the SIM. 0 is avoided too.
+func validMTMSI(mtmsi uint32) bool {
+	return mtmsi != 0 && mtmsi != 0xFFFFFFFF
+}
+
 // Allocate returns a new GUTI with a unique M-TMSI.
 func (a *GUTIAllocator) Allocate() *emm.GUTI {
 	mtmsi := a.next.Add(1)
-	if mtmsi == 0 {
-		// Wrapped to zero — skip it
+	for !validMTMSI(mtmsi) {
 		mtmsi = a.next.Add(1)
 	}
 	return &emm.GUTI{
@@ -55,13 +61,13 @@ func (a *GUTIAllocator) Allocate() *emm.GUTI {
 func (a *GUTIAllocator) AllocateUnique(reserved func(*emm.GUTI) bool) (*emm.GUTI, error) {
 	for i := 0; i < 1024; i++ {
 		g := a.allocateRandom()
-		if g.MTMSI != 0 && (reserved == nil || !reserved(g)) {
+		if validMTMSI(g.MTMSI) && (reserved == nil || !reserved(g)) {
 			return g, nil
 		}
 	}
 	for i := 0; i < 1024; i++ {
 		g := a.Allocate()
-		if g.MTMSI != 0 && (reserved == nil || !reserved(g)) {
+		if validMTMSI(g.MTMSI) && (reserved == nil || !reserved(g)) {
 			return g, nil
 		}
 	}
@@ -74,8 +80,8 @@ func (a *GUTIAllocator) allocateRandom() *emm.GUTI {
 		return a.Allocate()
 	}
 	mtmsi := binary.BigEndian.Uint32(b[:])
-	if mtmsi == 0 {
-		mtmsi = a.next.Add(1)
+	if !validMTMSI(mtmsi) {
+		return a.Allocate()
 	}
 	return &emm.GUTI{
 		PLMN:  a.plmn,

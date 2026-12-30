@@ -31,11 +31,11 @@ func (s *Server) resolveOldMME(guti *emm.GUTI) (string, bool) {
 		}
 		// If MCC/MNC are configured, verify the GUTI PLMN matches.
 		if peer.MCC != "" && peer.MNC != "" {
-			peerPLMN, err := ies.EncodePLMN(peer.MCC, peer.MNC)
-			if err == nil && len(peerPLMN) == 3 {
-				if peerPLMN[0] != guti.PLMN[0] || peerPLMN[1] != guti.PLMN[1] || peerPLMN[2] != guti.PLMN[2] {
-					continue
-				}
+			// The GUTI has the NAS coding, which differs from the S1AP one for
+			// a 3-digit MNC (TS 24.301 §9.9.3.12, TS 36.413 §9.2.3.8).
+			peerPLMN, err := encodeNASPLMN(peer.MCC, peer.MNC)
+			if err == nil && peerPLMN != guti.PLMN {
+				continue
 			}
 		}
 		if peer.Address == "" {
@@ -199,10 +199,20 @@ func (s *Server) importContextAndContinueTAU(tempUE *uecontext.Context, tai *ies
 
 	// Register by IMSI.
 	s.ueManager.UpdateIMSI(tempUE, resp.IMSI)
+	s.selectHSSRoute(tempUE, resp.IMSI, "inter-MME TAU")
 
-	// Allocate a new GUTI for this MME if an allocator is available.
+	// Allocate a new GUTI for this MME if an allocator is available. It must not
+	// be one in use: UpdateGUTI would take over the index entry of that UE.
 	if s.gutiAlloc != nil {
-		newGUTI := s.gutiAlloc.Allocate()
+		newGUTI, err := s.allocateAttachGUTI(log)
+		if err != nil {
+			s.sendTAUReject(mmeUEID, emm.CauseNetworkFailure)
+			_ = s.s10.SendContextAcknowledge(oldMMEAddr, resp.SenderFTEID.TEID,
+				gtpv2.CauseRequestDenied)
+			s.releaseRejectedUE(tempUE, ies.CauseNASNormalRelease)
+			metrics.InterMMETAUTotal.WithLabelValues("guti_error").Inc()
+			return
+		}
 		s.ueManager.UpdateGUTI(tempUE, newGUTI)
 		tempUE.Lock()
 		tempUE.GUTI = newGUTI
@@ -263,9 +273,7 @@ func (s *Server) finishInterMMETAU(ue *uecontext.Context, log *zap.Logger, s10Ad
 		log.Warn("s10: sendTAUAccept failed after context import", zap.Error(err))
 	}
 
-	// Count the imported UE. The old MME decremented AttachedUEs in HandleContextAcknowledge;
-	// we must increment here so the gauge stays accurate across the transfer.
-	metrics.AttachedUEs.Inc()
+	s.ueManager.CountAttached(ue)
 
 	// When no GUTI realloc is pending the UE is immediately registered; send EMM Information.
 	ue.Lock()
@@ -416,7 +424,6 @@ func (s *Server) HandleContextAcknowledge(mmeUEID uint32, cause uint8) {
 	enbAddr := ue.ENBGlobalID
 	enbUEID := ue.ENBS1APID
 	ecmState := ue.ECMState
-	wasAttached := ue.EMMState == emm.StateRegistered
 	imsi := ue.IMSI
 	ue.StopAllTimers()
 	// Zero SGWC_TEID so sendDeleteSession is a no-op if accidentally invoked.
@@ -435,9 +442,9 @@ func (s *Server) HandleContextAcknowledge(mmeUEID uint32, cause uint8) {
 	// Remove from all manager indexes. Do NOT send a Delete Session Request —
 	// the S11 bearer is transferred to the new MME, not torn down.
 	s.ueManager.Remove(ue)
-	if wasAttached {
-		metrics.AttachedUEs.Dec()
-	}
+	// Nor may the record bring the UE back after a restart: its session now
+	// belongs to the new MME.
+	s.persistUERecoverySnapshot(ue, models.RecoveryStateDetached, "TRANSFERRED")
 }
 
 // extractGUTIFromTAURequest decodes the raw NAS PDU (TAU Request) and returns the old GUTI.
