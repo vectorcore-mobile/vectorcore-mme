@@ -200,9 +200,18 @@ func (s *Server) importContextAndContinueTAU(tempUE *uecontext.Context, tai *ies
 	// Register by IMSI.
 	s.ueManager.UpdateIMSI(tempUE, resp.IMSI)
 
-	// Allocate a new GUTI for this MME if an allocator is available.
+	// Allocate a new GUTI for this MME if an allocator is available. It must not
+	// be one in use: UpdateGUTI would take over the index entry of that UE.
 	if s.gutiAlloc != nil {
-		newGUTI := s.gutiAlloc.Allocate()
+		newGUTI, err := s.allocateAttachGUTI(log)
+		if err != nil {
+			s.sendTAUReject(mmeUEID, emm.CauseNetworkFailure)
+			_ = s.s10.SendContextAcknowledge(oldMMEAddr, resp.SenderFTEID.TEID,
+				gtpv2.CauseRequestDenied)
+			s.releaseRejectedUE(tempUE, ies.CauseNASNormalRelease)
+			metrics.InterMMETAUTotal.WithLabelValues("guti_error").Inc()
+			return
+		}
 		s.ueManager.UpdateGUTI(tempUE, newGUTI)
 		tempUE.Lock()
 		tempUE.GUTI = newGUTI

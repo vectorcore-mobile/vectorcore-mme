@@ -324,6 +324,33 @@ func TestInterMMETAU_SuccessNoopS6a(t *testing.T) {
 	}
 }
 
+// TestInterMMETAU_KeepsGUTIOfOtherUEs verifies that the imported UE does not take
+// over the GUTI of a UE that got a low M-TMSI, the ones a counter gives first
+// after a restart.
+func TestInterMMETAU_KeepsGUTIOfOtherUEs(t *testing.T) {
+	srv := newS10TAUServer(newMockS10(), NoopS6aClient{}, newCapturingS11())
+	others := map[string]*uecontext.Context{}
+	for mtmsi := uint32(1); mtmsi <= 16; mtmsi++ {
+		guti := &emm.GUTI{PLMN: [3]byte{0x00, 0xF1, 0x10}, MMEGI: 1, MMEC: 1, MTMSI: mtmsi}
+		other := srv.ueManager.Allocate()
+		srv.ueManager.UpdateGUTI(other, guti)
+		others[uecontext.SerialiseGUTI(guti)] = other
+	}
+
+	tempUE := addTempUE(srv, "192.168.0.9:36412", 1009)
+	tai := &s1apies.TAI{MCC: "001", MNC: "01", TAC: 1}
+	srv.importContextAndContinueTAU(tempUE, tai, "10.0.0.2:2124", sampleContextResponse(), srv.log)
+
+	if ue, ok := srv.ueManager.GetByIMSI("001010123456789"); !ok || ue != tempUE {
+		t.Fatal("UE not imported")
+	}
+	for key, other := range others {
+		if got, ok := srv.ueManager.GetByGUTI(key); !ok || got != other {
+			t.Errorf("GUTI %s no longer finds its UE", key)
+		}
+	}
+}
+
 // TestInterMMETAU_ContextTimeout verifies that a timeout sends TAU Reject and removes the UE.
 func TestInterMMETAU_ContextTimeout(t *testing.T) {
 	// Use a real mock but never feed a response → timeout fires.
