@@ -122,3 +122,23 @@ func TestInterMMETAU_ImportedUEIsPurged(t *testing.T) {
 	srv.sendPURForUE(ue)
 	checkPurge(t, s6a, resp.IMSI, 0)
 }
+
+// The purge passes on the GUTI of the UE, which the HSS may ask to freeze.
+func TestPurgePassesGUTI(t *testing.T) {
+	srv := newLoaderTestServer()
+	setHome311435(srv)
+	s6a := newPURCaptureS6a()
+	s6a.gutis = make(chan *emm.GUTI, 1)
+	srv.s6a = s6a
+	rec := purgeRecord(t, srv, time.Now())
+	overdue := time.Now().Add(-time.Minute)
+	rec.ImplicitDetachDeadline = &overdue
+	srv.store = fakeRecoveryStore{ueRec: rec}
+	if _, ok := srv.recoverUEFromStore(rec.CurrentGUTI); !ok {
+		t.Fatal("not recovered")
+	}
+	s6a.expectPUR(t, rec.IMSI)
+	if guti := <-s6a.gutis; guti == nil || uecontext.SerialiseGUTI(guti) != rec.CurrentGUTI {
+		t.Errorf("GUTI = %+v, want %s", guti, rec.CurrentGUTI)
+	}
+}

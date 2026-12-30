@@ -414,9 +414,12 @@ func (p *DiameterPeerConfig) UnmarshalYAML(value *yaml.Node) error {
 }
 
 type S6aConfig struct {
-	SendPUROnDetach bool         `yaml:"send_pur_on_detach"`
-	AIR             S6aAIRConfig `yaml:"air"`
-	ULR             S6aULRConfig `yaml:"ulr"`
+	SendPUROnDetach bool `yaml:"send_pur_on_detach"`
+	// MTMSIFreezeTime is how long the M-TMSI of a purged UE is not allocated
+	// again if the HSS sets "freeze M-TMSI" in the PUA. 0: not frozen.
+	MTMSIFreezeTime time.Duration `yaml:"mtmsi_freeze_time"`
+	AIR             S6aAIRConfig  `yaml:"air"`
+	ULR             S6aULRConfig  `yaml:"ulr"`
 }
 
 type S6aAIRConfig struct {
@@ -478,6 +481,7 @@ func Load(path string) (*Config, error) {
 		},
 		S6a: S6aConfig{
 			SendPUROnDetach: true,
+			MTMSIFreezeTime: 24 * time.Hour,
 			AIR: S6aAIRConfig{
 				RequestedVectors:           1,
 				ImmediateResponsePreferred: true,
@@ -711,6 +715,9 @@ func Load(path string) (*Config, error) {
 				}
 			}
 		}
+	}
+	if cfg.S6a.MTMSIFreezeTime < 0 {
+		return nil, fmt.Errorf("config: s6a.mtmsi_freeze_time must not be negative")
 	}
 	if cfg.S6a.AIR.RequestedVectors == 0 {
 		return nil, fmt.Errorf("config: s6a.air.requested_vectors must be greater than 0")

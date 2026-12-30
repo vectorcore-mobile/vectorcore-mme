@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/vectorcore/mme/internal/config"
 	"github.com/vectorcore/mme/internal/gateway"
@@ -427,6 +428,9 @@ s6a:
 	if !cfg.S6a.SendPUROnDetach {
 		t.Fatal("s6a.send_pur_on_detach default got false, want true")
 	}
+	if cfg.S6a.MTMSIFreezeTime != 24*time.Hour {
+		t.Fatalf("s6a.mtmsi_freeze_time default = %v, want 24h", cfg.S6a.MTMSIFreezeTime)
+	}
 	if cfg.NF.RelativeMMECapacity != 255 {
 		t.Fatalf("nf.relative_mme_capacity default got %d, want 255", cfg.NF.RelativeMMECapacity)
 	}
@@ -746,5 +750,34 @@ operator:
 	}
 	if _, err := load(t, path); err == nil {
 		t.Fatal("Load() expected invalid operator.nitz.timezone error")
+	}
+}
+
+func TestLoadS6aMTMSIFreezeTime(t *testing.T) {
+	for value, want := range map[string]time.Duration{"36h": 36 * time.Hour, "0s": 0, "-1h": -1} {
+		path := filepath.Join(t.TempDir(), "mme.yaml")
+		data := []byte(`
+nf:
+  origin_host: "mme.epc.mnc001.mcc001.3gppnetwork.org"
+  origin_realm: "epc.mnc001.mcc001.3gppnetwork.org"
+  mcc: "001"
+  mnc: "01"
+s6a:
+  peer_address: "127.0.0.1:3868"
+  mtmsi_freeze_time: "` + value + `"
+`)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := load(t, path)
+		if want < 0 {
+			if err == nil {
+				t.Errorf("%s accepted", value)
+			}
+			continue
+		}
+		if err != nil || cfg.S6a.MTMSIFreezeTime != want {
+			t.Errorf("%s: %v, %v", value, cfg, err)
+		}
 	}
 }

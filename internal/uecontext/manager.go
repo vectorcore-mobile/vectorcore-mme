@@ -15,6 +15,7 @@ type Manager struct {
 	byMMEID sync.Map // uint32 → *Context
 	byIMSI  sync.Map // string → *Context
 	byGUTI  sync.Map // string → *Context
+	frozen  frozenGUTIs
 
 	nextID atomic.Uint32 // MME UE S1AP ID allocator
 }

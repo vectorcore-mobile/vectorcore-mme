@@ -315,6 +315,11 @@ s6a:
     flags: 2 # S6a/S6d-Indicator (bit 2), normal LTE attach/update location
 ```
 
+`s6a.mtmsi_freeze_time` (default `24h`): when the HSS sets "freeze M-TMSI" in
+the Purge-UE-Answer (TS 29.272 §5.2.1.3.2), the M-TMSI of the purged UE is not
+allocated again for this time. TS 29.272 gives no value. `0s` disables it. The
+frozen M-TMSIs are kept in memory only.
+
 ## S13 equipment checks
 
 ## SMS in MME / SGd registration

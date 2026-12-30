@@ -876,10 +876,7 @@ func (s *Server) sendTAUAcceptWithOptions(ue *uecontext.Context, log *zap.Logger
 		if existingPending != nil {
 			newGUTI = existingPending
 		} else {
-			allocated, err := s.gutiAlloc.AllocateUnique(func(g *emm.GUTI) bool {
-				_, ok := s.ueManager.GetByGUTI(uecontext.SerialiseGUTI(g))
-				return ok
-			})
+			allocated, err := s.gutiAlloc.AllocateUnique(s.ueManager.GUTIReserved)
 			if err != nil {
 				return fmt.Errorf("sendTAUAccept: allocate GUTI: %w", err)
 			}

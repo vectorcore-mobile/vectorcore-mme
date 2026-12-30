@@ -21,7 +21,7 @@ func TestSendPURDisabledSkipsConnectionLookup(t *testing.T) {
 		zap.NewNop(),
 	)
 
-	if err := h.SendPUR("001010123456789", uecontext.LastKnownLocation{}); err != nil {
+	if err := h.SendPUR("001010123456789", nil, uecontext.LastKnownLocation{}); err != nil {
 		t.Fatalf("SendPUR disabled got error: %v", err)
 	}
 }

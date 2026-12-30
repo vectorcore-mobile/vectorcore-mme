@@ -102,7 +102,7 @@ func (s *Server) routedS6aRequest(ue *uecontext.Context) (roaming.S6aRequest, bo
 type routedS6aClient interface {
 	SendAIRToHSS(roaming.S6aRequest, uint32) error
 	SendULRToHSS(roaming.S6aRequest, uint32) error
-	SendPURToHSS(roaming.S6aRequest, uecontext.LastKnownLocation) error
+	SendPURToHSS(roaming.S6aRequest, *emm.GUTI, uecontext.LastKnownLocation) error
 }
 
 func (s *Server) sendAIRForUE(ue *uecontext.Context) error {
@@ -201,13 +201,18 @@ func (s *Server) sendPURForUE(ue *uecontext.Context) {
 	// Copied here: the context changes and goes away while the PUR is sent.
 	ue.Lock()
 	loc := ue.LastKnownLocationLocked(time.Now())
+	var guti *emm.GUTI
+	if ue.GUTI != nil {
+		g := *ue.GUTI
+		guti = &g
+	}
 	ue.Unlock()
 	if routed, okRouted := s.s6a.(routedS6aClient); okRouted && ok {
-		go routed.SendPURToHSS(req, loc)
+		go routed.SendPURToHSS(req, guti, loc)
 		return
 	}
 	if ok {
-		go s.s6a.SendPUR(req.SubscriberIMSI, loc)
+		go s.s6a.SendPUR(req.SubscriberIMSI, guti, loc)
 		return
 	}
 	ue.Lock()

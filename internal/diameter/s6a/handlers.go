@@ -58,6 +58,7 @@ type Handlers struct {
 
 	pendingAIR  sync.Map // sessionID string → uint32 (mmeUEID)
 	pendingULR  sync.Map // sessionID string → uint32 (mmeUEID)
+	pendingPUR  sync.Map // sessionID string → *pendingPUR
 	pendingS13  sync.Map // sessionID string → pendingS13
 	pendingOFR  sync.Map // sessionID string → chan sgd.MOAnswer
 	pendingALR  sync.Map // sessionID string → chan uint32

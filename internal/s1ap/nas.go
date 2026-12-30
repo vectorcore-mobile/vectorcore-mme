@@ -79,8 +79,9 @@ type S6aClient interface {
 	SendULR(imsi string, plmn [3]byte, mmeUEID uint32) error
 
 	// SendPUR triggers a Purge-UE-Request to the HSS on detach, with the last
-	// known location of the UE.
-	SendPUR(imsi string, loc uecontext.LastKnownLocation) error
+	// known location of the UE. If the HSS asks for it, the M-TMSI of guti
+	// (nil if the UE has none) is frozen.
+	SendPUR(imsi string, guti *emm.GUTI, loc uecontext.LastKnownLocation) error
 
 	// AbortSLgPositioning cancels any SLs positioning transaction active for
 	// mmeUEID (TS 29.171 §7.3.3 Location-Abort-Request), so a detached UE's
@@ -1954,10 +1955,7 @@ func (s *Server) allocateAttachGUTI(log *zap.Logger) (*emm.GUTI, error) {
 	if s.gutiAlloc == nil {
 		return nil, fmt.Errorf("s1ap: GUTI allocator unavailable")
 	}
-	guti, err := s.gutiAlloc.AllocateUnique(func(g *emm.GUTI) bool {
-		_, ok := s.ueManager.GetByGUTI(uecontext.SerialiseGUTI(g))
-		return ok
-	})
+	guti, err := s.gutiAlloc.AllocateUnique(s.ueManager.GUTIReserved)
 	if err != nil {
 		log.Warn("s1ap: GUTI allocation failed",
 			zap.Error(err),
@@ -1968,7 +1966,7 @@ func (s *Server) allocateAttachGUTI(log *zap.Logger) (*emm.GUTI, error) {
 		zap.String("allocated_guti", uecontext.SerialiseGUTI(guti)),
 		zap.Uint32("mtmsi", guti.MTMSI),
 		zap.String("allocation_source", "random-unique"),
-		zap.String("collision_checks", "active-guti-index"))
+		zap.String("collision_checks", "active-guti-index,frozen"))
 	return guti, nil
 }
 
