@@ -29,7 +29,7 @@ LTE Mobility Management Entity (MME) written in Go. Part of the [VectorCore](htt
 - N26 interface - MME to AMF GTP-C
 ## Requirements
 
-- Go 1.22+
+- Go 1.26+
 - Node.js 20+ (for the web UI)
 - Linux kernel with SCTP support (`sctp` module or built-in)
 - SQLite (used for the UE/session recovery store)
@@ -44,8 +44,11 @@ make clean
 # Build UI + binary
 make 
 
-# Run tests
+# Formatting, go vet and all tests with race detection, as in CI
 make test
+
+# Fuzz tests of the decoders (about 5 minutes; weekly in CI)
+make fuzz
 ```
 
 The binary is written to `bin/mme`.

@@ -1,3 +1,11 @@
+//go:build postgres
+
+// Needs a PostgreSQL server (TEST_POSTGRES_DSN) and the driver, which the MME
+// itself does not use and go.mod therefore lacks:
+//
+//	go get gorm.io/driver/postgres
+//	go test -tags postgres ./internal/repository/postgres
+
 package postgres_test
 
 import (
