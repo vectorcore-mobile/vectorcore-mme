@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"github.com/vectorcore/mme/internal/nas/emm"
-	"github.com/vectorcore/mme/internal/s1ap/ies"
+	"github.com/vectorcore/mme/internal/nas/security"
 )
 
 // TAI and LAI reuse the existing TS 24.301/24.008 PLMN+TAC / PLMN+LAC 5-octet
@@ -14,19 +14,14 @@ import (
 type TAI = emm.TAI
 type LAI = emm.LAI
 
-// EncodePLMN and DecodePLMN reuse the existing TS 24.008 MCC/MNC BCD codec.
+// EncodePLMN codes a PLMN as in TS 24.008 §10.5.1.3, the coding of TAI and LAI.
+// S1AP (internal/s1ap/ies) codes a 3-digit MNC differently.
 func EncodePLMN(mcc, mnc string) ([3]byte, error) {
-	b, err := ies.EncodePLMN(mcc, mnc)
+	b, err := security.EncodePLMN(mcc, mnc)
 	if err != nil {
 		return [3]byte{}, err
 	}
-	var out [3]byte
-	copy(out[:], b)
-	return out, nil
-}
-
-func DecodePLMN(plmn [3]byte) (mcc, mnc string, err error) {
-	return ies.DecodePLMN(plmn[:])
+	return [3]byte(b), nil
 }
 
 // --- IMSI (§9.4.6, defined by reference to TS 29.018 §18.4.10) ---

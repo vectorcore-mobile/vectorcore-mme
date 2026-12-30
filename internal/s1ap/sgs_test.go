@@ -160,6 +160,45 @@ func TestMaybeSendSGsLocationUpdateRequest_SendsWhenCombinedRequested(t *testing
 	}
 }
 
+// The New LAI on the wire is in TS 24.008 coding, like the TAI (TS 29.118
+// §9.4.11, §9.4.21a).
+func TestSGsLocationUpdateRequest_LAICoding(t *testing.T) {
+	for _, tc := range []struct {
+		mcc, mnc string
+		lai      []byte
+	}{
+		{"311", "435", []byte{0x13, 0x51, 0x34, 0x00, 0x07}},
+		{"001", "01", []byte{0x00, 0xF1, 0x10, 0x00, 0x07}},
+	} {
+		t.Run(tc.mcc+"-"+tc.mnc, func(t *testing.T) {
+			srv, fake := sgsTestServer()
+			fake.mapping.LAI = config.SGsLAIItem{MCC: tc.mcc, MNC: tc.mnc, LAC: 7}
+			ue := srv.ueManager.Allocate()
+			ue.IMSI = "311435000070573"
+			ue.TAI = &emm.TAI{PLMN: [3]byte(tc.lai[:3]), TAC: 1}
+			srv.ueManager.Register(ue)
+			srv.maybeSendSGsLocationUpdateRequest(ue, true, false, sgsap.EPSLocationUpdateTypeIMSIAttach)
+
+			fake.mu.Lock()
+			req := fake.lastLURequest
+			fake.mu.Unlock()
+			if req == nil {
+				t.Fatal("no Location Update Request sent")
+			}
+			msg, err := sgsap.BuildLocationUpdateRequest(*req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := append([]byte{0x04, 5}, tc.lai...); !bytes.Contains(msg, want) {
+				t.Errorf("no LAI IE % x in % x", want, msg)
+			}
+			if req.NewLAI.PLMN != req.TAI.PLMN {
+				t.Errorf("LAI PLMN % x, TAI PLMN % x", req.NewLAI.PLMN, req.TAI.PLMN)
+			}
+		})
+	}
+}
+
 func TestMaybeSendSGsLocationUpdateRequest_SkipsWhenSGsDisabled(t *testing.T) {
 	srv, fake := sgsTestServer()
 	srv.sgsCfg.Enabled = false
