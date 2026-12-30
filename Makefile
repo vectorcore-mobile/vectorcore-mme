@@ -1,4 +1,4 @@
-.PHONY: ui build stressor test clean dev-ui all install uninstall version
+.PHONY: ui update-ui build stressor test clean dev-ui all install uninstall version
 
 BINARY     = mme
 VERSION   ?= 1.6.0
@@ -16,7 +16,12 @@ version:
 
 # Build the React UI (required before `make build`)
 ui:
-	cd web && ([ -f package-lock.json ] && npm ci || npm install) && npm run build
+	cd web && npm ci && npm run build
+
+# Update the npm modules within the ranges of web/package.json, then build the UI
+update-ui:
+	cd web && npm update && npm run build
+	cd web && npm audit || echo "warnings are left, see above"
 
 # Build the Go binary (includes embedded UI if web/dist exists)
 build:
