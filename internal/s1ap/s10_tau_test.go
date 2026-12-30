@@ -88,7 +88,7 @@ func (c *capturingS6a) SendULR(imsi string, _ [3]byte, mmeUEID uint32) error {
 	}{imsi, mmeUEID}
 	return c.err
 }
-func (c *capturingS6a) SendPUR(_ string) error { return nil }
+func (c *capturingS6a) SendPUR(_ string, _ uecontext.LastKnownLocation) error { return nil }
 func (c *capturingS6a) AbortSLgPositioning(mmeUEID uint32) {
 	select {
 	case c.abortCalls <- mmeUEID:

@@ -81,10 +81,10 @@ type BearerInfo struct {
 // NoopS6aClient is retained for unit tests. Runtime MME always starts S6a.
 type NoopS6aClient struct{}
 
-func (NoopS6aClient) SendAIR(_ string, _ [3]byte, _ uint32) error { return nil }
-func (NoopS6aClient) SendULR(_ string, _ [3]byte, _ uint32) error { return nil }
-func (NoopS6aClient) SendPUR(_ string) error                      { return nil }
-func (NoopS6aClient) AbortSLgPositioning(_ uint32)                {}
+func (NoopS6aClient) SendAIR(_ string, _ [3]byte, _ uint32) error           { return nil }
+func (NoopS6aClient) SendULR(_ string, _ [3]byte, _ uint32) error           { return nil }
+func (NoopS6aClient) SendPUR(_ string, _ uecontext.LastKnownLocation) error { return nil }
+func (NoopS6aClient) AbortSLgPositioning(_ uint32)                          {}
 
 // NoopS11Client is retained for unit tests. Runtime MME always starts S11.
 type NoopS11Client struct{}

@@ -2,6 +2,7 @@ package s1ap
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/vectorcore/mme/internal/nas/emm"
 	"github.com/vectorcore/mme/internal/plmn"
@@ -88,7 +89,7 @@ func (s *Server) routedS6aRequest(ue *uecontext.Context) (roaming.S6aRequest, bo
 type routedS6aClient interface {
 	SendAIRToHSS(roaming.S6aRequest, uint32) error
 	SendULRToHSS(roaming.S6aRequest, uint32) error
-	SendPURToHSS(roaming.S6aRequest) error
+	SendPURToHSS(roaming.S6aRequest, uecontext.LastKnownLocation) error
 }
 
 func (s *Server) sendAIRForUE(ue *uecontext.Context) error {
@@ -184,11 +185,15 @@ func (s *Server) sendULRForUE(ue *uecontext.Context) error {
 
 func (s *Server) sendPURForUE(ue *uecontext.Context) {
 	req, ok := s.routedS6aRequest(ue)
+	// Copied here: the context changes and goes away while the PUR is sent.
+	ue.Lock()
+	loc := ue.LastKnownLocationLocked(time.Now())
+	ue.Unlock()
 	if routed, okRouted := s.s6a.(routedS6aClient); okRouted && ok {
-		go routed.SendPURToHSS(req)
+		go routed.SendPURToHSS(req, loc)
 		return
 	}
 	if ok {
-		go s.s6a.SendPUR(req.SubscriberIMSI)
+		go s.s6a.SendPUR(req.SubscriberIMSI, loc)
 	}
 }

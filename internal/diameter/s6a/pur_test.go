@@ -21,7 +21,7 @@ func TestSendPURDisabledSkipsConnectionLookup(t *testing.T) {
 		zap.NewNop(),
 	)
 
-	if err := h.SendPUR("001010123456789"); err != nil {
+	if err := h.SendPUR("001010123456789", uecontext.LastKnownLocation{}); err != nil {
 		t.Fatalf("SendPUR disabled got error: %v", err)
 	}
 }
@@ -35,7 +35,7 @@ func TestBuildPURUsesPeerRealm(t *testing.T) {
 		zap.NewNop(),
 	)
 
-	msg := h.buildPUR("001010123456789", "hss.remote.net", "remote.net")
+	msg := h.buildPUR("001010123456789", "hss.remote.net", "remote.net", uecontext.LastKnownLocation{})
 
 	var got struct {
 		DestinationHost  datatype.DiameterIdentity `avp:"Destination-Host"`
@@ -71,7 +71,7 @@ func TestBuildPUROmitsDestinationHostForRelay(t *testing.T) {
 		zap.NewNop(),
 	)
 
-	msg := h.buildPUR("001010123456789", "", "remote.net")
+	msg := h.buildPUR("001010123456789", "", "remote.net", uecontext.LastKnownLocation{})
 
 	if findAVP(msg, avp.DestinationHost) != nil {
 		t.Fatal("Destination-Host present, want omitted")

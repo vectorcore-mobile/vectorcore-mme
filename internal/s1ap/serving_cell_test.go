@@ -173,3 +173,43 @@ func TestServingCellFollowsHandoverNotify(t *testing.T) {
 		})
 	}
 }
+
+// The PUR has the location of the UE at the time of the detach.
+func TestPURHasLastKnownLocation(t *testing.T) {
+	check := func(t *testing.T, s6a *purCaptureS6a, imsi string, tai emm.TAI, cell servingCell, age uint32) {
+		t.Helper()
+		s6a.expectPUR(t, imsi)
+		loc := <-s6a.locs
+		if loc.TAI == nil || *loc.TAI != tai {
+			t.Errorf("TAI = %+v, want %+v", loc.TAI, tai)
+		}
+		if loc.ECGI == nil || (servingCell{loc.ECGI.PLMN, loc.ECGI.ECI}) != cell {
+			t.Errorf("ECGI = %+v, want %+v", loc.ECGI, cell)
+		}
+		if loc.AgeMinutes == nil || *loc.AgeMinutes != age {
+			t.Errorf("age = %v, want %d", loc.AgeMinutes, age)
+		}
+	}
+	t.Run("implicit detach", func(t *testing.T) {
+		srv, _, s6a := implicitDetachSGsServer()
+		ue := idleRegisteredUE(srv, "001010000000511")
+		locationSet(ue)
+		ue.LastReachabilityRefresh = time.Now().Add(-65*time.Minute - 30*time.Second)
+		srv.onImplicitDetachExpiry(ue.MMEUES1APID, ue, 1)
+		check(t, s6a, ue.IMSI, wantOldTAI, oldCell, 65)
+	})
+	t.Run("detach from idle on another cell", func(t *testing.T) {
+		const addr = "10.10.90.3:36412"
+		srv := newTAUTestServer()
+		s6a := newPURCaptureS6a()
+		srv.s6a, srv.s11 = s6a, &mockS11{}
+		setupSendCapture(srv, addr)
+		ue, mmec, mtmsi := makeRegisteredIdleUE(srv, addr)
+		locationSet(ue)
+		ue.Roaming = idleRegisteredUE(srv, "001010000000512").Roaming
+		ue.LastReachabilityRefresh = time.Now().Add(-time.Hour)
+		nasPDU := buildProtectedDetachPDU(t, ue.GUTI, emm.DetachTypeNormal, 1)
+		srv.handleInitialUEDetach(newTempUEOnNewCell(srv, addr), mmec, mtmsi, nil, true, &newTAI, nasPDU)
+		check(t, s6a, ue.IMSI, wantNewTAI, newCell, 0)
+	})
+}

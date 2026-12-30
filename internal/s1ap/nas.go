@@ -78,8 +78,9 @@ type S6aClient interface {
 	// The response arrives asynchronously via Server.HandleULAResult.
 	SendULR(imsi string, plmn [3]byte, mmeUEID uint32) error
 
-	// SendPUR triggers a Purge-UE-Request to the HSS on detach.
-	SendPUR(imsi string) error
+	// SendPUR triggers a Purge-UE-Request to the HSS on detach, with the last
+	// known location of the UE.
+	SendPUR(imsi string, loc uecontext.LastKnownLocation) error
 
 	// AbortSLgPositioning cancels any SLs positioning transaction active for
 	// mmeUEID (TS 29.171 §7.3.3 Location-Abort-Request), so a detached UE's

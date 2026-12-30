@@ -20,14 +20,22 @@ import (
 type purCaptureS6a struct {
 	NoopS6aClient
 	purs chan string
+	locs chan uecontext.LastKnownLocation // same order as purs
 }
 
-func newPURCaptureS6a() *purCaptureS6a { return &purCaptureS6a{purs: make(chan string, 4)} }
+func newPURCaptureS6a() *purCaptureS6a {
+	return &purCaptureS6a{purs: make(chan string, 4), locs: make(chan uecontext.LastKnownLocation, 4)}
+}
 
-func (c *purCaptureS6a) SendPUR(imsi string) error                     { c.purs <- imsi; return nil }
+func (c *purCaptureS6a) SendPUR(imsi string, loc uecontext.LastKnownLocation) error {
+	c.locs <- loc
+	c.purs <- imsi
+	return nil
+}
 func (c *purCaptureS6a) SendAIRToHSS(roaming.S6aRequest, uint32) error { return nil }
 func (c *purCaptureS6a) SendULRToHSS(roaming.S6aRequest, uint32) error { return nil }
-func (c *purCaptureS6a) SendPURToHSS(req roaming.S6aRequest) error {
+func (c *purCaptureS6a) SendPURToHSS(req roaming.S6aRequest, loc uecontext.LastKnownLocation) error {
+	c.locs <- loc
 	c.purs <- req.SubscriberIMSI
 	return nil
 }
