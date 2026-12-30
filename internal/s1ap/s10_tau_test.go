@@ -242,6 +242,32 @@ func TestResolveOldMME_MMEGIFilter(t *testing.T) {
 	}
 }
 
+// The PLMN octets are those of a GUTI, TS 24.301 §9.9.3.12.
+func TestResolveOldMME_PLMNFilter(t *testing.T) {
+	srv := &Server{
+		log: zap.NewNop(),
+		s10Cfg: config.S10Config{Peers: []config.PeerMMEConfig{
+			{MCC: "001", MNC: "01", MMEC: 3, Address: "two-digit"},
+			{MCC: "311", MNC: "435", MMEC: 3, Address: "three-digit"},
+			{MCC: "311", MNC: "543", MMEC: 3, Address: "other digit order"},
+		}},
+	}
+	for _, tc := range []struct {
+		plmn [3]byte
+		want string
+	}{
+		{[3]byte{0x00, 0xF1, 0x10}, "two-digit"},
+		{[3]byte{0x13, 0x51, 0x34}, "three-digit"},
+		{[3]byte{0x13, 0x31, 0x45}, "other digit order"},
+		{[3]byte{0x13, 0x01, 0x62}, ""},
+	} {
+		addr, ok := srv.resolveOldMME(&emm.GUTI{PLMN: tc.plmn, MMEC: 3})
+		if addr != tc.want || ok != (tc.want != "") {
+			t.Errorf("PLMN %x: peer %q, %v, want %q", tc.plmn, addr, ok, tc.want)
+		}
+	}
+}
+
 // ── handleInterMMETAU / importContextAndContinueTAU ──────────────────────────
 
 // TestInterMMETAU_SuccessNoopS6a verifies the full new-MME path with the S6a test fake:

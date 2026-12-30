@@ -31,11 +31,11 @@ func (s *Server) resolveOldMME(guti *emm.GUTI) (string, bool) {
 		}
 		// If MCC/MNC are configured, verify the GUTI PLMN matches.
 		if peer.MCC != "" && peer.MNC != "" {
-			peerPLMN, err := ies.EncodePLMN(peer.MCC, peer.MNC)
-			if err == nil && len(peerPLMN) == 3 {
-				if peerPLMN[0] != guti.PLMN[0] || peerPLMN[1] != guti.PLMN[1] || peerPLMN[2] != guti.PLMN[2] {
-					continue
-				}
+			// The GUTI has the NAS coding, which differs from the S1AP one for
+			// a 3-digit MNC (TS 24.301 §9.9.3.12, TS 36.413 §9.2.3.8).
+			peerPLMN, err := encodeNASPLMN(peer.MCC, peer.MNC)
+			if err == nil && peerPLMN != guti.PLMN {
+				continue
 			}
 		}
 		if peer.Address == "" {
