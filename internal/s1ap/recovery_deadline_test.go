@@ -11,8 +11,8 @@ import (
 	"github.com/vectorcore/mme/internal/s1ap/pdu"
 )
 
-// The record written when a UE goes idle has the deadline of this idle period,
-// not none and not the one of an earlier idle period.
+// When a UE goes idle its mobile reachable timer runs, and the record written has
+// the deadline of this idle period, not none and not that of an earlier one.
 func TestIdleRecordHasCurrentDeadline(t *testing.T) {
 	const addr = "10.0.0.1:36412"
 	for name, goIdle := range map[string]func(*Server, uint32){
@@ -24,6 +24,9 @@ func TestIdleRecordHasCurrentDeadline(t *testing.T) {
 		},
 		"eNB disconnect": func(s *Server, _ uint32) { s.handleDisconnect(addr) },
 		"eNB reset":      func(s *Server, _ uint32) { s.handleENBReset(addr) },
+		"eNB partial reset": func(s *Server, mmeID uint32) {
+			s.handlePartialENBReset(addr, []resetConnectionItem{{HasMMEUEID: true, MMEUEID: mmeID, HasENBUEID: true, ENBUEID: 7}})
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := newTestServer(&mockS11{})
@@ -52,6 +55,11 @@ func TestIdleRecordHasCurrentDeadline(t *testing.T) {
 			case <-time.After(2 * time.Second):
 				t.Fatal("no record written")
 			}
+			ue.Lock()
+			defer ue.Unlock()
+			if !ue.MobileReachableTimerActive {
+				t.Error("mobile reachable timer not running")
+			}
 		})
 	}
 }
@@ -65,4 +73,20 @@ type recordChanStore struct {
 func (s recordChanStore) UpsertUERecoveryRecord(_ context.Context, rec *models.UERecoveryRecord) error {
 	s.recs <- rec
 	return nil
+}
+
+// A partial Reset during the attach writes no record: the UE is not registered.
+func TestPartialResetDuringAttachWritesNoRecord(t *testing.T) {
+	const addr = "10.0.0.1:36412"
+	srv := newTestServer(&mockS11{})
+	srv.recoveryPersistent = true
+	recs := make(chan *models.UERecoveryRecord, 8)
+	srv.store = recordChanStore{recs: recs}
+	ue := allocateTestUE(srv, addr, 0, false)
+	srv.handlePartialENBReset(addr, []resetConnectionItem{{HasMMEUEID: true, MMEUEID: ue.MMEUES1APID}})
+	select {
+	case rec := <-recs:
+		t.Errorf("record written: %+v", rec)
+	case <-time.After(100 * time.Millisecond):
+	}
 }
