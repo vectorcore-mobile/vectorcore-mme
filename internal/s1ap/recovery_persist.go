@@ -10,7 +10,6 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/vectorcore/mme/internal/models"
-	"github.com/vectorcore/mme/internal/s1ap/ies"
 	"github.com/vectorcore/mme/internal/uecontext"
 )
 
@@ -140,8 +139,10 @@ func (s *Server) buildRecoveryRecordsLocked(ue *uecontext.Context, recoveryState
 	return rec, sess
 }
 
+// decodePLMNFields returns the MCC and MNC of a PLMN in NAS coding, as in
+// ue.GUTI and ue.TAI.
 func decodePLMNFields(plmn [3]byte) (string, string) {
-	mcc, mnc, err := ies.DecodePLMN(plmn[:])
+	mcc, mnc, err := decodeNASPLMN(plmn)
 	if err != nil {
 		return hex.EncodeToString(plmn[:]), ""
 	}

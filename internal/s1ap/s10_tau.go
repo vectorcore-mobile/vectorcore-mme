@@ -199,6 +199,7 @@ func (s *Server) importContextAndContinueTAU(tempUE *uecontext.Context, tai *ies
 
 	// Register by IMSI.
 	s.ueManager.UpdateIMSI(tempUE, resp.IMSI)
+	s.selectHSSRoute(tempUE, resp.IMSI, "inter-MME TAU")
 
 	// Allocate a new GUTI for this MME if an allocator is available. It must not
 	// be one in use: UpdateGUTI would take over the index entry of that UE.

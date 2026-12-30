@@ -2,7 +2,9 @@ package s1ap
 
 import (
 	"context"
+	"encoding/hex"
 	"net"
+	"strconv"
 	"time"
 
 	"go.uber.org/zap"
@@ -11,6 +13,7 @@ import (
 	"github.com/vectorcore/mme/internal/nas/emm"
 	"github.com/vectorcore/mme/internal/nas/security"
 	"github.com/vectorcore/mme/internal/repository"
+	"github.com/vectorcore/mme/internal/s1ap/ies"
 	"github.com/vectorcore/mme/internal/uecontext"
 )
 
@@ -96,6 +99,7 @@ func (s *Server) recoverUEFromStore(gutiStr string) (*uecontext.Context, bool) {
 			ue.UEIPv4 = ip
 		}
 	}
+	s.restoreLocationLocked(ue, rec, guti)
 	ue.SetEMMState(emm.StateRegistered)
 	ue.SetECMState(emm.ECMIdle)
 	mmeID := ue.MMEUES1APID
@@ -109,12 +113,54 @@ func (s *Server) recoverUEFromStore(gutiStr string) (*uecontext.Context, bool) {
 		return nil, false
 	}
 
+	// Before the timers: an overdue implicit detach sends its PUR at once.
+	s.selectHSSRoute(ue, rec.IMSI, "recovery")
 	s.RestoreReachability(ue, *rec)
 
 	s.log.Info("s1ap: recovered UE context from persisted store",
 		zap.Uint32("mme_ue_id", mmeID), zap.String("imsi", rec.IMSI), zap.String("guti", gutiStr),
 		zap.String("recovery_state", rec.RecoveryState))
 	return ue, true
+}
+
+// restoreLocationLocked restores the last known TAI, cell and time of contact.
+// The Purge-UE-Request reports them, and the serving PLMN is needed to select
+// the HSS.
+func (s *Server) restoreLocationLocked(ue *uecontext.Context, rec *models.UERecoveryRecord, guti *emm.GUTI) {
+	var tai *ies.TAI
+	if rec.TAIMCC != "" && rec.TAIMNC != "" {
+		tai = &ies.TAI{MCC: rec.TAIMCC, MNC: rec.TAIMNC, TAC: rec.TAC}
+		// Records of MME 1.6.0 and before have the digits of a 3-digit MNC in
+		// the wrong order (435 as 543), in the GUTI fields as well.
+		if _, mnc, err := decodeNASPLMN(guti.PLMN); err == nil && rec.GUTIMNC != "" && rec.GUTIMNC != mnc && len(tai.MNC) == 3 {
+			tai.MNC = tai.MNC[1:] + tai.MNC[:1]
+		}
+	}
+	s.applyS1APLocationToUELocked(ue, tai, nil)
+	if cell, ok := parseRecoveryECGI(rec.ECGI); ok {
+		cell.applyToLocked(ue)
+	}
+	if rec.LastReachabilityRefresh != nil {
+		ue.LastReachabilityRefresh = rec.LastReachabilityRefresh.UTC()
+		ue.LastReachabilityReason = rec.LastReachabilityReason
+	}
+}
+
+// parseRecoveryECGI parses the ECGI of a recovery record: 6 hex digits of PLMN
+// and 7 of E-UTRAN cell identity.
+func parseRecoveryECGI(s string) (servingCell, bool) {
+	if len(s) != 13 {
+		return servingCell{}, false
+	}
+	plmnOctets, err := hex.DecodeString(s[:6])
+	if err != nil {
+		return servingCell{}, false
+	}
+	eci, err := strconv.ParseUint(s[6:], 16, 28)
+	if err != nil {
+		return servingCell{}, false
+	}
+	return servingCell{plmn: [3]byte(plmnOctets), eci: uint32(eci)}, true
 }
 
 func recoveryEligible(state string) bool {
