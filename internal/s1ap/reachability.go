@@ -160,15 +160,21 @@ func (s *Server) armReachabilityForIdle(ue *uecontext.Context, reason string) {
 	ue.Unlock()
 }
 
-func (s *Server) startMobileReachableLocked(ue *uecontext.Context) {
+// mobileReachableSeconds returns the duration of the mobile reachable timer, 0
+// if it cannot be derived.
+func (s *Server) mobileReachableSeconds() int {
 	// Use the encoded value's decoded duration, not the raw configuration:
 	// GPRS timer encoding can quantize a requested T3412 value.
 	encoded, err := nastimer.EncodeGPRSTimer(s.nasCfg.Timers.T3412)
 	if err != nil {
 		s.log.Error("emm: cannot derive effective T3412 for mobile reachability", zap.Error(err))
-		return
+		return 0
 	}
-	seconds := nastimer.DecodeGPRSTimer(encoded) + s.emmTimersCfg.MobileReachableGuardSeconds
+	return nastimer.DecodeGPRSTimer(encoded) + s.emmTimersCfg.MobileReachableGuardSeconds
+}
+
+func (s *Server) startMobileReachableLocked(ue *uecontext.Context) {
+	seconds := s.mobileReachableSeconds()
 	if seconds <= 0 { // validated at startup; defensive for unit-built servers.
 		return
 	}

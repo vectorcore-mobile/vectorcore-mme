@@ -31,9 +31,15 @@ During TAU with GUTI reallocation, such as inter-MME TAU or an explicitly enable
 
 ## Restart Behavior
 
-On startup, the MME generates a new restart epoch and marks older recovery records as `STALE_AFTER_RESTART`. It does not load database rows as active UE contexts.
+On startup, the MME generates a new restart epoch and marks older recovery records as `STALE_AFTER_RESTART`. Before it accepts eNodeBs it restores the UEs of these records as `EMM-REGISTERED` / `ECM-IDLE` contexts, without S1 and user-plane state, and restarts their reachability timers (TS 23.401 §4.3.5):
 
-When the S1-MME SCTP association closes, eNodeBs release UE-associated S1AP context tied to that MME. After an MME restart, UEs must return through normal LTE procedures such as Attach, TAU, Service Request, or Detach. The MME may use the recovery DB to map old GUTI to IMSI, correlate previous APN/session data, and clean stale SGW sessions, but it always creates new live in-memory S1/NAS context.
+- A UE that was idle keeps its mobile reachable deadline. A UE that was connected gets a full mobile reachable time from the restart, because it became idle only then.
+- If a deadline has passed, the UE has `emm_timers.implicit_detach_seconds` from the restart to return. These detaches are spread, 20 per second, so that the HSS and the S-GW are not flooded.
+- A UE that does not return is implicitly detached as usual: Purge-UE-Request to the HSS, Delete Session Request to the S-GW, record marked `DETACHED`. If an idle UE had its last contact more than 24 hours before the restart, its session is not restored and no Delete Session Request is sent, because the S-GW may have given the TEID to another session.
+
+This needs the recovery database (`database` not in memory mode).
+
+When the S1-MME SCTP association closes, eNodeBs release UE-associated S1AP context tied to that MME. After an MME restart, UEs must return through normal LTE procedures such as Attach, TAU, Service Request, or Detach. The MME may use the recovery DB to map old GUTI to IMSI, correlate previous APN/session data, and clean stale SGW sessions, but it always creates new live S1 context.
 
 ## EPS Detach
 
@@ -71,4 +77,4 @@ curl -X DELETE "http://127.0.0.1:8085/api/v1/mme/recovery/ues/disconnected?dry_r
 curl -X DELETE http://127.0.0.1:8085/api/v1/mme/recovery/ues/disconnected
 ```
 
-The clear endpoint only clears disconnected/stale recovery records and cross-checks the active in-memory UE registry before deleting. It will not delete records for UEs currently active in memory, even if the DB row is stale.
+The clear endpoint only clears disconnected/stale recovery records and cross-checks the active in-memory UE registry before deleting. It will not delete records for UEs currently active in memory, even if the DB row is stale. After a restart this includes the restored UEs, until they are detached.
